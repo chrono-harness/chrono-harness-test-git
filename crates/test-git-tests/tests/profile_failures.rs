@@ -4,9 +4,9 @@
 mod policy;
 #[cfg(not(verus_keep_ghost))]
 use chrono_test_git::profile_failure as policy;
+use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
-use vstd::{contrib::exec_spec::ExecSpecEq, prelude::*};
 
 verus! {
 
@@ -122,10 +122,10 @@ fn check_binding(choice: Result<policy::Bindings, i32>, bound: &str, ambient: &s
 {
     match choice {
         Ok(b) => {
-            expect(<&str>::exec_eq(b.bound, bound));
-            expect(<&str>::exec_eq(b.ambient, ambient));
-            expect(<&str>::exec_eq(b.trace, trace));
-            expect(<&str>::exec_eq(b.mode, mode));
+            expect(b.bound == bound);
+            expect(b.ambient == ambient);
+            expect(b.trace == trace);
+            expect(b.mode == mode);
             expect(b.registration == registration);
         },
         Err(_) => expect(false),
@@ -166,12 +166,12 @@ fn exact(result: Option<policy::Failure>, code: i32, stdout: &str, prefix: Optio
     match result {
         Some(r) => {
             expect(r.code == code);
-            expect(<&str>::exec_eq(r.stdout, stdout));
+            expect(r.stdout == stdout);
             let same_prefix = match (r.stderr_prefix, prefix) {
                 (Some(a), Some(b)) => a == b, (None, None) => true, _ => false,
             };
             expect(same_prefix);
-            expect(<&str>::exec_eq(r.stderr, stderr));
+            expect(r.stderr == stderr);
             expect(r.drain_stdin == drain);
         },
         None => expect(false),
