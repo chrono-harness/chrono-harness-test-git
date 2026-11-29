@@ -1,7 +1,7 @@
 //! Terminal Git profile responses consumed by runner process diagnostics.
+use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
-use vstd::{contrib::exec_spec::ExecSpecEq, prelude::*};
 
 #[cfg(verus_keep_ghost)]
 #[path = "profile.rs"]
@@ -106,20 +106,20 @@ pub fn nonterminal_action(mode: &str, registration: bool, args: Arguments) -> (a
     ensures action == selected_action(mode@, registration, args),
 {
     use Action::*;
-    if <&str>::exec_eq(mode, "pass") { Delegate }
-    else if <&str>::exec_eq(mode, "version-timeout") { if args.version { VersionTimeout { prefix: registration, seconds: if registration { 10 } else { 60 } } } else { Delegate } }
-    else if <&str>::exec_eq(mode, "read-timeout") { if args.tree { ReadTimeout } else { Delegate } }
-    else if <&str>::exec_eq(mode, "read-limit") { if !args.tree { Delegate } else if registration { BoundedOutput } else { ContinuousOutput } }
-    else if <&str>::exec_eq(mode, "read-drift") { if args.revision { ReadDrift } else { Delegate } }
-    else if <&str>::exec_eq(mode, "malformed-probe") { if args.probe { MalformedProbe } else { Delegate } }
-    else if <&str>::exec_eq(mode, "wrong-type-probe") { if args.probe { ProbeReply { extra: false } } else { Delegate } }
-    else if <&str>::exec_eq(mode, "extra-probe-output") { if args.probe { ProbeReply { extra: true } } else { Delegate } }
-    else if <&str>::exec_eq(mode, "read-failure")
-        || <&str>::exec_eq(mode, "version-exit")
-        || <&str>::exec_eq(mode, "probe-failure")
-        || <&str>::exec_eq(mode, "full-probe-failure")
-        || <&str>::exec_eq(mode, "full-fetch-failure")
-        || <&str>::exec_eq(mode, "scope-probe-failure") { Delegate }
+    if mode == "pass" { Delegate }
+    else if mode == "version-timeout" { if args.version { VersionTimeout { prefix: registration, seconds: if registration { 10 } else { 60 } } } else { Delegate } }
+    else if mode == "read-timeout" { if args.tree { ReadTimeout } else { Delegate } }
+    else if mode == "read-limit" { if !args.tree { Delegate } else if registration { BoundedOutput } else { ContinuousOutput } }
+    else if mode == "read-drift" { if args.revision { ReadDrift } else { Delegate } }
+    else if mode == "malformed-probe" { if args.probe { MalformedProbe } else { Delegate } }
+    else if mode == "wrong-type-probe" { if args.probe { ProbeReply { extra: false } } else { Delegate } }
+    else if mode == "extra-probe-output" { if args.probe { ProbeReply { extra: true } } else { Delegate } }
+    else if mode == "read-failure"
+        || mode == "version-exit"
+        || mode == "probe-failure"
+        || mode == "full-probe-failure"
+        || mode == "full-fetch-failure"
+        || mode == "scope-probe-failure" { Delegate }
     else { Unknown }
 }
 
@@ -156,18 +156,18 @@ pub fn terminal_failure(mode: &str, registration: bool, tree: bool, version: boo
             None => true,
         },
 {
-    let failure = if <&str>::exec_eq(mode, "read-failure") && tree {
+    let failure = if mode == "read-failure" && tree {
         Failure { code: 17, stdout: "a\0b", stderr_prefix: None,
             stderr: if registration { "selected-facts-failure" } else { "chosen-failure" }, drain_stdin: false }
-    } else if <&str>::exec_eq(mode, "version-exit") && version {
+    } else if mode == "version-exit" && version {
         Failure { code: 19, stdout: "a\0b", stderr_prefix: None, stderr: "version-failed", drain_stdin: false }
-    } else if <&str>::exec_eq(mode, "probe-failure") && probe {
+    } else if mode == "probe-failure" && probe {
         Failure { code: 73, stdout: "", stderr_prefix: Some(255), stderr: "original-probe\n", drain_stdin: true }
-    } else if <&str>::exec_eq(mode, "full-probe-failure") && probe {
+    } else if mode == "full-probe-failure" && probe {
         Failure { code: 29, stdout: "", stderr_prefix: Some(255), stderr: "broken", drain_stdin: false }
-    } else if <&str>::exec_eq(mode, "full-fetch-failure") && fetch {
+    } else if mode == "full-fetch-failure" && fetch {
         Failure { code: 31, stdout: "", stderr_prefix: Some(254), stderr: "fetch-failure", drain_stdin: false }
-    } else if <&str>::exec_eq(mode, "scope-probe-failure") && probe {
+    } else if mode == "scope-probe-failure" && probe {
         Failure { code: 29, stdout: "", stderr_prefix: Some(255), stderr: "scope-probe-failure", drain_stdin: false }
     } else { return None; };
     Some(failure)

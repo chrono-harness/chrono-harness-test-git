@@ -1,9 +1,9 @@
 //! Finite command-boundary Git data for the explicitly registered test consumers.
 //! This is finite test data, not a Git implementation: unknown commands fail closed.
 #![allow(unexpected_cfgs)]
+use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
-use vstd::{contrib::exec_spec::ExecSpecEq, prelude::*};
 
 verus! {
 /// Only a full hook prefix permits the standard integer decoder to observe the exact suffix.
@@ -36,59 +36,59 @@ pub fn model_error_exit(message: &str, hook_status: Option<i32>) -> (code: i32)
     },
 {
     if let Some(hook) = hook_status { return hook; }
-    if <&str>::exec_eq(message, "fixture apply conflict")
-        || <&str>::exec_eq(message, "fixture remote lease rejected")
-        || <&str>::exec_eq(message, "missing fixture reference")
-        || <&str>::exec_eq(message, "not a fixture ancestor")
-        || <&str>::exec_eq(message, "not a symbolic fixture ref") { 1 }
-    else if <&str>::exec_eq(message, "missing remote fixture reference") { 2 }
+    if message == "fixture apply conflict"
+        || message == "fixture remote lease rejected"
+        || message == "missing fixture reference"
+        || message == "not a fixture ancestor"
+        || message == "not a symbolic fixture ref" { 1 }
+    else if message == "missing remote fixture reference" { 2 }
     else { 93 }
 }
 
 pub fn known_git_command(command: &str) -> (allowed: bool)
     ensures allowed == (command@ == "--version"@ || command@ == "check-ref-format"@ || command@ == "init"@ || command@ == "clone"@ || command@ == "add"@ || command@ == "commit"@ || command@ == "commit-tree"@ || command@ == "rev-parse"@ || command@ == "show"@ || command@ == "ls-tree"@ || command@ == "cat-file"@ || command@ == "ls-files"@ || command@ == "config"@ || command@ == "diff"@ || command@ == "update-index"@ || command@ == "update-ref"@ || command@ == "reset"@ || command@ == "restore"@ || command@ == "checkout"@ || command@ == "switch"@ || command@ == "status"@ || command@ == "symbolic-ref"@ || command@ == "branch"@ || command@ == "show-ref"@ || command@ == "for-each-ref"@ || command@ == "remote"@ || command@ == "ls-remote"@ || command@ == "push"@ || command@ == "fetch"@ || command@ == "merge-base"@ || command@ == "rev-list"@ || command@ == "merge"@ || command@ == "write-tree"@ || command@ == "read-tree"@ || command@ == "mv"@ || command@ == "rm"@ || command@ == "replace"@ || command@ == "reflog"@ || command@ == "worktree"@ || command@ == "tag"@ || command@ == "apply"@),
 {
-    <&str>::exec_eq(command, "--version")
-        || <&str>::exec_eq(command, "check-ref-format")
-        || <&str>::exec_eq(command, "init")
-        || <&str>::exec_eq(command, "clone")
-        || <&str>::exec_eq(command, "add")
-        || <&str>::exec_eq(command, "commit")
-        || <&str>::exec_eq(command, "commit-tree")
-        || <&str>::exec_eq(command, "rev-parse")
-        || <&str>::exec_eq(command, "show")
-        || <&str>::exec_eq(command, "ls-tree")
-        || <&str>::exec_eq(command, "cat-file")
-        || <&str>::exec_eq(command, "ls-files")
-        || <&str>::exec_eq(command, "config")
-        || <&str>::exec_eq(command, "diff")
-        || <&str>::exec_eq(command, "update-index")
-        || <&str>::exec_eq(command, "update-ref")
-        || <&str>::exec_eq(command, "reset")
-        || <&str>::exec_eq(command, "restore")
-        || <&str>::exec_eq(command, "checkout")
-        || <&str>::exec_eq(command, "switch")
-        || <&str>::exec_eq(command, "status")
-        || <&str>::exec_eq(command, "symbolic-ref")
-        || <&str>::exec_eq(command, "branch")
-        || <&str>::exec_eq(command, "show-ref")
-        || <&str>::exec_eq(command, "for-each-ref")
-        || <&str>::exec_eq(command, "remote")
-        || <&str>::exec_eq(command, "ls-remote")
-        || <&str>::exec_eq(command, "push")
-        || <&str>::exec_eq(command, "fetch")
-        || <&str>::exec_eq(command, "merge-base")
-        || <&str>::exec_eq(command, "rev-list")
-        || <&str>::exec_eq(command, "merge")
-        || <&str>::exec_eq(command, "write-tree")
-        || <&str>::exec_eq(command, "read-tree")
-        || <&str>::exec_eq(command, "mv")
-        || <&str>::exec_eq(command, "rm")
-        || <&str>::exec_eq(command, "replace")
-        || <&str>::exec_eq(command, "reflog")
-        || <&str>::exec_eq(command, "worktree")
-        || <&str>::exec_eq(command, "tag")
-        || <&str>::exec_eq(command, "apply")
+    command == "--version"
+        || command == "check-ref-format"
+        || command == "init"
+        || command == "clone"
+        || command == "add"
+        || command == "commit"
+        || command == "commit-tree"
+        || command == "rev-parse"
+        || command == "show"
+        || command == "ls-tree"
+        || command == "cat-file"
+        || command == "ls-files"
+        || command == "config"
+        || command == "diff"
+        || command == "update-index"
+        || command == "update-ref"
+        || command == "reset"
+        || command == "restore"
+        || command == "checkout"
+        || command == "switch"
+        || command == "status"
+        || command == "symbolic-ref"
+        || command == "branch"
+        || command == "show-ref"
+        || command == "for-each-ref"
+        || command == "remote"
+        || command == "ls-remote"
+        || command == "push"
+        || command == "fetch"
+        || command == "merge-base"
+        || command == "rev-list"
+        || command == "merge"
+        || command == "write-tree"
+        || command == "read-tree"
+        || command == "mv"
+        || command == "rm"
+        || command == "replace"
+        || command == "reflog"
+        || command == "worktree"
+        || command == "tag"
+        || command == "apply"
 }
 
 pub const SLASH: u8 = 47;
@@ -113,7 +113,7 @@ pub fn diff_source(cached: bool, flag: Option<&str>) -> (source: DiffSource)
 {
     if cached { return DiffSource::Index; }
     if let Some(flag) = flag {
-        if <&str>::exec_eq(flag, "h") || <&str>::exec_eq(flag, "S") {
+        if flag == "h" || flag == "S" {
             return DiffSource::Hidden;
         }
     }
@@ -162,9 +162,9 @@ pub fn diff_entry_changed(before: Option<(&str, &str)>, after: Option<(&str, &st
 {
     match (before, after) {
         (Some((old_mode, old_oid)), Some((new_mode, new_oid))) => {
-            if !<&str>::exec_eq(old_oid, new_oid) { return true; }
-            if !filemode || <&str>::exec_eq(old_mode, new_mode) { return false; }
-            cached || symlinks || !<&str>::exec_eq(old_mode, "120000") || !<&str>::exec_eq(new_mode, "100644")
+            if old_oid != new_oid { return true; }
+            if !filemode || old_mode == new_mode { return false; }
+            cached || symlinks || old_mode != "120000" || new_mode != "100644"
         },
         (None, None) => false,
         _ => true,
@@ -212,7 +212,7 @@ pub fn status_tracked(
         _ => ' ' as u8,
     };
     let honor_mode = match core_filemode {
-        Some(value) => !<&str>::exec_eq(value, "false"),
+        Some(value) => value != "false",
         None => true,
     };
     let working = match (index, observed) {
@@ -315,11 +315,11 @@ pub fn cat_file_output(mode: &str, kind: &str) -> (output: Option<CatFileOutput>
             None
         },
 {
-    if <&str>::exec_eq(mode, "-e") {
+    if mode == "-e" {
         Some(CatFileOutput::Silent)
-    } else if <&str>::exec_eq(mode, "-t") {
+    } else if mode == "-t" {
         Some(CatFileOutput::Kind)
-    } else if <&str>::exec_eq(mode, "-p") || <&str>::exec_eq(mode, kind) {
+    } else if mode == "-p" || mode == kind {
         Some(CatFileOutput::Bytes)
     } else {
         None
@@ -371,7 +371,7 @@ pub fn ref_compare_allows(current: &[u8], expected: Option<&[u8]>) -> (allowed: 
 pub fn ref_update_target<'a>(selected: &'a str, branch: &'a str, no_deref: bool) -> (target: &'a str)
     ensures target@ == if selected@ == "HEAD"@ && !no_deref && branch@ != ""@ { branch@ } else { selected@ },
 {
-    if <&str>::exec_eq(selected, "HEAD") && !no_deref && !<&str>::exec_eq(branch, "") { branch }
+    if selected == "HEAD" && !no_deref && branch != "" { branch }
     else { selected }
 }
 
@@ -458,8 +458,8 @@ pub fn batch_record(mode: &str, found: bool) -> (record: BatchRecord)
         else if mode@ == "--batch"@ { BatchRecord::Content } else { BatchRecord::Size },
 {
     if !found { BatchRecord::Missing }
-    else if <&str>::exec_eq(mode, "--batch-check=%(objectname) %(objecttype)") { BatchRecord::Type }
-    else if <&str>::exec_eq(mode, "--batch") { BatchRecord::Content }
+    else if mode == "--batch-check=%(objectname) %(objecttype)" { BatchRecord::Type }
+    else if mode == "--batch" { BatchRecord::Content }
     else { BatchRecord::Size }
 }
 

@@ -1,4 +1,4 @@
-use vstd::{contrib::exec_spec::ExecSpecEq, prelude::*};
+use vstd::prelude::*;
 
 verus! {
 pub struct Bindings {
@@ -31,11 +31,11 @@ pub fn profile_bindings(as_git: bool, name: &str) -> (choice: Result<Bindings, i
 {
     if as_git {
         Err(83)
-    } else if <&str>::exec_eq(name, "event") {
+    } else if name == "event" {
         Ok(Bindings { bound: "BOUND_EVENT_VALUE", ambient: "CHRONO_EVENT_AMBIENT", trace: "EVENT_TRACE", mode: "EVENT_GIT_MODE", registration: false })
-    } else if <&str>::exec_eq(name, "scoped") {
+    } else if name == "scoped" {
         Ok(Bindings { bound: "BOUND_SCOPED_VALUE", ambient: "SCOPED_AMBIENT", trace: "SCOPED_TRACE", mode: "SCOPED_GIT_MODE", registration: false })
-    } else if <&str>::exec_eq(name, "registration") {
+    } else if name == "registration" {
         Ok(Bindings { bound: "BOUND_FACTS_VALUE", ambient: "CHRONO_AMBIENT_PROBE", trace: "CHRONO_FACTS_TRACE", mode: "FACTS_GIT_MODE", registration: true })
     } else {
         Err(84)
@@ -48,7 +48,7 @@ pub fn environment_exit(bound: &str, ambient_bytes: usize) -> (exit: Option<i32>
                     else if ambient_bytes != 0 { Some(82i32) }
                     else { None },
 {
-    if !<&str>::exec_eq(bound, "declared") {
+    if bound != "declared" {
         Some(81)
     } else if ambient_bytes > 0 {
         Some(82)

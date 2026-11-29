@@ -282,7 +282,6 @@ const DIRECTORY_PREFIX: [u8; 2] = [97, 47];
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn runner_command_independent_boundaries() {
-    use vstd::contrib::exec_spec::ExecSpecEq;
     proof {
         reveal_strlit("");
         reveal_strlit("HEAD");
@@ -302,9 +301,9 @@ fn runner_command_independent_boundaries() {
     expect(git::ref_compare_allows(&[], Some(&[48])));
     expect(!git::ref_compare_allows(&[], Some(&[48, 98])));
     let branch = git::ref_update_target("HEAD", "refs/heads/dev", false);
-    expect(<&str>::exec_eq(branch, "refs/heads/dev"));
+    expect(branch == "refs/heads/dev");
     let detached = git::ref_update_target("HEAD", "refs/heads/dev", true);
-    expect(<&str>::exec_eq(detached, "HEAD"));
+    expect(detached == "HEAD");
     expect(git::push_tip_to_check(true, Some(1u32)).is_none());
     expect(git::push_tip_to_check(false, None::<u32>).is_none());
     expect(git::push_tip_to_check(false, Some(1u32)) == Some(1u32));
@@ -317,22 +316,22 @@ fn runner_command_independent_boundaries() {
     let checkout = git::worktree_add_effect(false, true, Some("caller"));
     expect(checkout.0);
     match checkout.1 {
-        Some(reason) => expect(<&str>::exec_eq(reason, "caller")),
+        Some(reason) => expect(reason == "caller"),
         None => expect(false),
     }
     let locked_donor = git::worktree_add_effect(true, true, None);
     expect(!locked_donor.0);
     match locked_donor.1 {
-        Some(reason) => expect(<&str>::exec_eq(reason, "initializing")),
+        Some(reason) => expect(reason == "initializing"),
         None => expect(false),
     }
     expect(git::worktree_removal(true).is_err());
     expect(git::worktree_removal(false).is_ok());
 
     let overlay = git::commit_object_oid("HEAD", Some("refs/heads/dev"), true);
-    expect(<&str>::exec_eq(overlay, "refs/heads/dev"));
+    expect(overlay == "refs/heads/dev");
     let physical = git::commit_object_oid("HEAD", Some("refs/heads/dev"), false);
-    expect(<&str>::exec_eq(physical, "HEAD"));
+    expect(physical == "HEAD");
     expect(!git::save_index(false, 0));
     expect(git::save_index(true, 0));
     expect(git::save_index(false, 1));
