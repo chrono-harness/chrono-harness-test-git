@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "repository": "chrono-harness/chrono-harness-test-git",
+  "requirements": [
+    {
+      "id": "test-git/git-fixture",
+      "title": "测试进程的 Git 命令替身",
+      "requires": [],
+      "text": "Rust 测试在私有 PATH 中运行 chrono-test-git，或通过库的 run 接口传入 Git 参数和输入。工作树、索引、对象与引用由替身维护。运行 --version 返回 git version fixture。",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-test-git/blob/8b18f97f7860af3967d0875181e5ba37898411c7/README.md"
+      ]
+    }
+  ],
+  "deliveries": []
+}
