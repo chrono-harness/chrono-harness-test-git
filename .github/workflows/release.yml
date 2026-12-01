@@ -2,10 +2,17 @@ name: Release chrono-test-git
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public stable tag
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   source:
+    if: github.event_name != 'workflow_dispatch'
     outputs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
     runs-on: ubuntu-24.04
@@ -87,3 +94,16 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --generate-notes --prerelease="$PRERELEASE" \
             chrono-test-git-{macos-aarch64,linux-x86_64} chrono-test-git-profile-{macos-aarch64,linux-x86_64} SHA256SUMS
+  publish-install-action:
+    needs: [source, publish]
+    if: >-
+      always() && ((github.event_name == 'push' && needs.publish.result == 'success' &&
+      needs.source.outputs.prerelease == 'false') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+    permissions:
+      contents: write
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@75eb8042418dce44eaaff4e655d9df5067ff306a
+    with:
+      binary: chrono-test-git
+      companion: chrono-test-git-profile
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
