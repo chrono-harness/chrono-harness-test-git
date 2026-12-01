@@ -2036,6 +2036,8 @@ mod runtime {
     }
 
     pub fn dispatch(args: &[String]) {
+        use std::io::Write;
+
         let mut input = Vec::new();
         if args
             .iter()
@@ -2043,18 +2045,19 @@ mod runtime {
         {
             io::stdin().read_to_end(&mut input).unwrap();
         }
-        match run(std::env::current_dir().unwrap(), args, &input) {
-            Ok(bytes) => {
-                use std::io::Write;
-                io::stdout().write_all(&bytes).unwrap();
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                let hook_status = super::hook_exit_suffix(error.as_bytes())
-                    .and_then(|suffix| std::str::from_utf8(suffix).ok())
-                    .and_then(|value| value.parse::<i32>().ok());
-                std::process::exit(super::model_error_exit(&error, hook_status));
-            }
+        let result = run(std::env::current_dir().unwrap(), args, &input).and_then(|bytes| {
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(&bytes)
+                .and_then(|()| stdout.flush())
+                .map_err(|error| format!("write stdout: {error}"))
+        });
+        if let Err(error) = result {
+            eprintln!("{error}");
+            let hook_status = super::hook_exit_suffix(error.as_bytes())
+                .and_then(|suffix| std::str::from_utf8(suffix).ok())
+                .and_then(|value| value.parse::<i32>().ok());
+            std::process::exit(super::model_error_exit(&error, hook_status));
         }
     }
 

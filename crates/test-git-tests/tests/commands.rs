@@ -11,6 +11,36 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn version_cli_writes_complete_output_to_pipe() {
+    let output = std::process::Command::new(env!("CHRONO_TEST_GIT_BIN"))
+        .arg("--version")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"git version fixture\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn version_cli_reports_closed_stdout_pipe() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = std::process::Command::new(env!("CHRONO_TEST_GIT_BIN"))
+        .arg("--version")
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(93), "{stderr}");
+    assert!(stderr.starts_with("write stdout: Broken pipe"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn shallow_history_cli_preserves_objects_parent_headers_and_fetch_head() {
     use std::{fs, path::Path, process::Command, time};
 
