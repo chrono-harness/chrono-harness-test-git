@@ -59,6 +59,22 @@
       }
     },
     {
+      "path": ".chrono-harness/ci/fixed-components/action.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:test-git-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/USAGE.md",
       "owner": "host",
       "surface": "product",
@@ -95,7 +111,16 @@
           "kind": "test-execution",
           "to": "test:test-git-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/test-git-tests/tests/deployed_adoption.rs",
+            "operation": "verify.deployed-adoption"
+          }
+        ]
+      }
     },
     {
       "path": ".chrono-harness/ci/units.json",

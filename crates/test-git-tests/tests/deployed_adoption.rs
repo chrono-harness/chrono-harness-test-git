@@ -5,6 +5,8 @@ use vstd::prelude::*;
 
 verus! {
 
+pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-harness/ci/install.sh") }
+
 pub fn deployed_files() -> (&'static str, &'static str, &'static str) {
     (
         include_str!("../../../.chrono-harness/install-tools.sh"),
@@ -45,4 +47,13 @@ fn deployed_adoption_matches_the_rendered_files() {
         &digest(script),
         &digest(workflow)
     ));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn hosted_install_uses_verified_action_outputs_for_registered_tools() {
+    let installer = deployed_ci_install();
+    assert!(installer.contains("CHRONO_CI_EXECUTABLE"));
+    assert!(installer.contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE"));
+    assert!(installer.contains("Invalid verified executable path for"));
 }
