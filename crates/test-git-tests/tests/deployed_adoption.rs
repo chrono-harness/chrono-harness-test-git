@@ -20,11 +20,11 @@ pub fn matches_render(
     roadmap: &String,
     roadmap_workflow: &String,
 ) -> (matches: bool)
-    ensures matches == (installer@ == "0a79a172801d92e96212034f0accaf3b4af3e4ec0f056cb3250e267bd64ecc5e"@
+    ensures matches == (installer@ == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da"@
         && roadmap@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@
         && roadmap_workflow@ == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9"@),
 {
-    *installer == "0a79a172801d92e96212034f0accaf3b4af3e4ec0f056cb3250e267bd64ecc5e".to_string()
+    *installer == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da".to_string()
         && *roadmap == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string()
         && *roadmap_workflow == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9".to_string()
 }
