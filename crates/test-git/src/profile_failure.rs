@@ -44,6 +44,7 @@ fn matches_argument(bytes: &[u8], expected: &[u8], prefix: bool) -> (matched: bo
     true
 }
 
+/// Accept a version query only in the first argument. Batch probes may include a format suffix.
 pub fn observe_arguments(args: &[&[u8]]) -> (flags: Arguments)
     ensures flags.version == (args.len() > 0 && args@[0]@ == "--version".spec_bytes()),
         flags.tree == (exists|i:int| #![auto] 0 <= i < args.len() && args@[i]@ == "ls-tree".spec_bytes()),

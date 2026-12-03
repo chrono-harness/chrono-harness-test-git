@@ -20,12 +20,12 @@ pub fn matches_render(
     roadmap: &String,
     roadmap_workflow: &String,
 ) -> (matches: bool)
-    ensures matches == (installer@ == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da"@
-        && roadmap@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@
+    ensures matches == (installer@ == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee"@
+        && roadmap@ == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0"@
         && roadmap_workflow@ == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9"@),
 {
-    *installer == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da".to_string()
-        && *roadmap == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string()
+    *installer == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee".to_string()
+        && *roadmap == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0".to_string()
         && *roadmap_workflow == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9".to_string()
 }
 
