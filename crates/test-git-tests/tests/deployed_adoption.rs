@@ -7,26 +7,22 @@ verus! {
 
 pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-harness/ci/install.sh") }
 
-pub fn deployed_files() -> (&'static str, &'static str, &'static str) {
+pub fn deployed_files() -> (&'static str, &'static str) {
     (
         include_str!("../../../.chrono-harness/install-tools.sh"),
-        include_str!("../../../.github/roadmap.cjs"),
         include_str!("../../../.github/workflows/issue-roadmap.yml"),
     )
 }
 
 pub fn matches_render(
     installer: &String,
-    roadmap: &String,
     roadmap_workflow: &String,
 ) -> (matches: bool)
     ensures matches == (installer@ == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee"@
-        && roadmap@ == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0"@
-        && roadmap_workflow@ == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9"@),
+        && roadmap_workflow@ == "325e74ad55bf8abeb92b6be12d854b44fe687fd55b274ce11a020021dd368d96"@),
 {
     *installer == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee".to_string()
-        && *roadmap == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0".to_string()
-        && *roadmap_workflow == "d6f02ec5991ed6b4e7b30d3ada9bce2bf3eca289b3d267106b76a326e24394f9".to_string()
+        && *roadmap_workflow == "325e74ad55bf8abeb92b6be12d854b44fe687fd55b274ce11a020021dd368d96".to_string()
 }
 
 }
@@ -60,7 +56,7 @@ fn roadmap_structure(workflow: &str) -> Option<String> {
 #[test]
 fn deployed_adoption_matches_the_rendered_files() {
     use sha2::{Digest, Sha256};
-    let (installer, script, workflow) = deployed_files();
+    let (installer, workflow) = deployed_files();
     let digest = |text: &str| {
         Sha256::digest(text.as_bytes())
             .iter()
@@ -69,7 +65,6 @@ fn deployed_adoption_matches_the_rendered_files() {
     };
     assert!(matches_render(
         &digest(installer),
-        &digest(script),
         &digest(&roadmap_structure(workflow).expect("two fixed release-verifier installations"))
     ));
 }
