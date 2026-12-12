@@ -42,9 +42,9 @@ pub fn deployed_installer() -> &'static str {
     )
 }
 pub fn matches_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "4c525766f84d378289fc878f99be9b12c7f54438e422bbef528c1657d0bd9228"@),
+    ensures accepted == (digest@ == "aaba5fe99457be83035d6f59a0d9db0f67d7645ebda0df5f78fbfd5f6f59f3e0"@),
 {
-    *digest == "4c525766f84d378289fc878f99be9b12c7f54438e422bbef528c1657d0bd9228".to_string()
+    *digest == "aaba5fe99457be83035d6f59a0d9db0f67d7645ebda0df5f78fbfd5f6f59f3e0".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
