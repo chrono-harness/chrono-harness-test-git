@@ -63,7 +63,7 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 #[test]
 fn hosted_install_uses_verified_action_outputs_for_registered_tools() {
     assert!(
-        deployed_ci_install().contains("ci-install-component-v1 .chrono-harness/ci/component.json")
+        deployed_ci_install().contains(r#"ci-install-component-v1 "$directory/component.json""#)
     );
     let request: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(include_str!("../../../.chrono-harness/ci/component.json"))
