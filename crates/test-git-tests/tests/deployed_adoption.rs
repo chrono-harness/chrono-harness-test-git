@@ -31,11 +31,17 @@ verus! {
 
 pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-harness/ci/install.sh") }
 
-pub fn deployed_installer() -> &'static str { include_str!("../../../.chrono-harness/install-tools.sh") }
+pub fn deployed_installer() -> &'static str {
+    concat!(
+        include_str!("../../../.chrono-harness/install-tools.sh"),
+        "\0",
+        include_str!("../../../.chrono-harness/installer/request.json")
+    )
+}
 pub fn matches_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0"@),
+    ensures accepted == (digest@ == "d537f5f8a1350e681cc112617be6e30b059072b009681c2f66c24be60857db46"@),
 {
-    *digest == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0".to_string()
+    *digest == "d537f5f8a1350e681cc112617be6e30b059072b009681c2f66c24be60857db46".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
