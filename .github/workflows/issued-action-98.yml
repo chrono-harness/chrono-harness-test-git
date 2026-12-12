@@ -1,0 +1,76 @@
+name: Qualify the issued Test Git v0.1.7 Action
+on:
+  push:
+    branches: [integration/issued-action-platforms-98]
+permissions:
+  contents: read
+jobs:
+  issued-action:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Install without adding to PATH
+        id: direct
+        uses: chrono-harness/chrono-harness-test-git@fd8fd44bda879165376e93d6208e7cbaddd97ceb
+      - name: Verify the default PATH contract
+        shell: bash
+        env:
+          EXECUTABLE: ${{ steps.direct.outputs.executable }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib
+          directory = pathlib.Path(os.environ["EXECUTABLE"]).parent
+          assert str(directory) not in os.environ["PATH"].split(os.pathsep)
+          assert (directory / "chrono-test-git-profile").is_file()
+          print("default add-to-path=false", directory)
+          PY
+      - name: Install and expose both commands
+        id: installed
+        uses: chrono-harness/chrono-harness-test-git@fd8fd44bda879165376e93d6208e7cbaddd97ceb
+        with:
+          add-to-path: true
+      - name: Read back the published commands
+        shell: bash
+        env:
+          EXECUTABLE: ${{ steps.installed.outputs.executable }}
+          PIN: ${{ steps.installed.outputs.pin }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, stat, subprocess, tomllib
+          directory = pathlib.Path(os.environ["EXECUTABLE"]).parent
+          assert os.environ["PATH"].split(os.pathsep)[0] == str(directory)
+          pin = tomllib.loads(pathlib.Path(os.environ["PIN"]).read_text())["tools"]
+          for name in ("chrono-test-git", "chrono-test-git-profile"):
+              path = directory / name
+              assert pathlib.Path(shutil.which(name)) == path
+              recipe = pin["http:" + name]
+              assert recipe["version"] == "0.1.7"
+              asset = recipe["platforms"][os.environ["PLATFORM"]]
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              assert "sha256:" + digest == asset["checksum"]
+              mode = stat.S_IMODE(path.stat().st_mode)
+              assert mode == 0o755 and os.access(path, os.X_OK)
+              env = dict(os.environ)
+              if name.endswith("-profile"):
+                  trace = pathlib.Path(env["RUNNER_TEMP"]) / "issued-action-98.trace"
+                  env.update(CHRONO_TEST_GIT_PROFILE="registration", BOUND_FACTS_VALUE="declared",
+                             CHRONO_FACTS_TRACE=str(trace), FACTS_GIT_MODE="pass")
+                  env.pop("CHRONO_AMBIENT_PROBE", None)
+              result = subprocess.run([name, "--version"], capture_output=True, env=env, check=True)
+              assert result.stdout == b"git version fixture\n" and result.stderr == b""
+              if name.endswith("-profile"):
+                  assert trace.read_bytes() == b"--version\n"
+              print(json.dumps({"platform":os.environ["PLATFORM"],"name":name,"path":str(path),
+                    "sha256":digest,"mode":oct(mode),"exit":result.returncode,"stdout":result.stdout.decode().strip()}))
+          PY
