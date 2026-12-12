@@ -1,13 +1,13 @@
 [tools."http:chrono-test-git"]
-version = "0.1.7"
+version = "0.1.8"
 bin = "chrono-test-git"
 [tools."http:chrono-test-git".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.7/chrono-test-git-linux-x86_64", checksum = "sha256:b5fd69432c7769af0066a06f9a20a84c047840d76481ac94fa30097fce63876d" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.7/chrono-test-git-macos-aarch64", checksum = "sha256:f984c1059813ab9bc36e03b5b25fe60c6f918aab25f4c0a59fdcdfe19952dcb4" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.8/chrono-test-git-linux-x86_64", checksum = "sha256:cdc1022957631ad971c05dc180281454de9d823f4995659ab87778e6cb196bc8" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.8/chrono-test-git-macos-aarch64", checksum = "sha256:b803170bddb4504384404ff8cb3518ffb79d81481afc7c1e6b1d42c8bb933da5" }
 
 [tools."http:chrono-test-git-profile"]
-version = "0.1.7"
+version = "0.1.8"
 bin = "chrono-test-git-profile"
 [tools."http:chrono-test-git-profile".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.7/chrono-test-git-profile-linux-x86_64", checksum = "sha256:f7a96b96af167b8af5accb338205971f4677f5667a8a8af38a06ced920abc02b" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.7/chrono-test-git-profile-macos-aarch64", checksum = "sha256:613a76d5c08ca70b1ad3f28bcf033173664fd6dfd78e7f9de3ce789c0ec2e3db" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.8/chrono-test-git-profile-linux-x86_64", checksum = "sha256:53a9182c801c4ba23295fde5ec4ffb766d2f3ff0169b3273c17c6c941d15fee8" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.8/chrono-test-git-profile-macos-aarch64", checksum = "sha256:47ebb31b9e43fa3f30a927eebeb09c9231298595e9367d25e05aa426411e4ef7" }
