@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
+serde_yaml_ng = "=0.10.0"
 chrono-test-git = { path = "../test-git" }
 tempfile = "3"
 vstd = "=0.0.0-2026-11-29-0413"
