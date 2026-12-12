@@ -104,7 +104,7 @@ roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.1.24
+    chrono-ci: v0.1.27
     chrono-harness: v0.1.41
     chrono-inputs: v0.1.11
     chrono-judge-ci: v0.1.24
