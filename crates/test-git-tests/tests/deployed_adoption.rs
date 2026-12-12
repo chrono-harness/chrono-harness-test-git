@@ -33,9 +33,9 @@ pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-ha
 
 pub fn deployed_installer() -> &'static str { include_str!("../../../.chrono-harness/install-tools.sh") }
 pub fn matches_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee"@),
+    ensures accepted == (digest@ == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0"@),
 {
-    *digest == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee".to_string()
+    *digest == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
