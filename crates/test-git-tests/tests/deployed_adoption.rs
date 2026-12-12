@@ -1,6 +1,9 @@
 //! Bind this host's deployed installer and roadmap to the reviewed Copier rendering.
 #![allow(unexpected_cfgs)]
 
+#[path = "../examples/release_observation.rs"]
+mod release_observation;
+
 use vstd::prelude::*;
 
 mod roadmap_lock {

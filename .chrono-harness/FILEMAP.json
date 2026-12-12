@@ -57,6 +57,27 @@
       }
     },
     {
+      "path": "crates/test-git-tests/examples/release_observation.rs",
+      "owner": "test-git-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:test-git-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/test-git-tests/tests/deployed_adoption.rs",
+            "operation": "verify.deployed-adoption"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/.gitignore",
       "owner": "host",
       "surface": "product",
@@ -700,10 +721,20 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:test-git-tests"
+        }
+      ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/test-git-tests/tests/deployed_adoption.rs",
+            "operation": "verify.deployed-adoption"
+          }
+        ]
       }
     },
     {
