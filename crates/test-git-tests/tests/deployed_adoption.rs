@@ -62,10 +62,23 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn hosted_install_uses_verified_action_outputs_for_registered_tools() {
-    let installer = deployed_ci_install();
-    assert!(installer.contains("CHRONO_CI_EXECUTABLE"));
-    assert!(installer.contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE"));
-    assert!(installer.contains("Invalid verified executable path for"));
+    assert!(
+        deployed_ci_install().contains(r#"ci-install-component-v1 "$directory/component.json""#)
+    );
+    let request: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(include_str!("../../../.chrono-harness/ci/component.json"))
+            .unwrap();
+    let tools = request["tools"].as_sequence().unwrap();
+    for binding in [
+        "chrono-ci=CHRONO_CI_EXECUTABLE",
+        "chrono-host-bootstrap=CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
+    ] {
+        assert!(
+            tools.iter().any(|entry| entry.as_str() == Some(binding)),
+            "{binding}"
+        );
+    }
+    assert!(request["lines"]["invalid_path"].as_u64().unwrap() > 0);
 }
 
 #[cfg(not(verus_keep_ghost))]
