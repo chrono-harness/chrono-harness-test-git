@@ -32,6 +32,8 @@ use roadmap_lock::{RoadmapAction, roadmap_action};
 
 verus! {
 
+fn deployed_release() -> &'static str { include_str!("../../../.github/workflows/release.yml") }
+
 pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-harness/ci/install.sh") }
 
 pub fn deployed_installer() -> &'static str {
@@ -42,9 +44,9 @@ pub fn deployed_installer() -> &'static str {
     )
 }
 pub fn matches_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "aaba5fe99457be83035d6f59a0d9db0f67d7645ebda0df5f78fbfd5f6f59f3e0"@),
+    ensures accepted == (digest@ == "8ce00baa93890c76531cfce653da1d0705ae562946b3844670630564274d05f0"@),
 {
-    *digest == "aaba5fe99457be83035d6f59a0d9db0f67d7645ebda0df5f78fbfd5f6f59f3e0".to_string()
+    *digest == "8ce00baa93890c76531cfce653da1d0705ae562946b3844670630564274d05f0".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
@@ -103,6 +105,27 @@ mod roadmap_tests {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             && !sha.bytes().all(|b| b == b'0')
+    }
+
+    #[test]
+    fn source_and_publish_use_the_same_release_verifier() {
+        let workflow: Value = serde_yaml_ng::from_str(deployed_release()).unwrap();
+        let revision = |job: &str| {
+            let mut pins = workflow["jobs"][job]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|step| {
+                    step["uses"]
+                        .as_str()?
+                        .strip_prefix("chrono-harness/chrono-harness-host-release@")
+                });
+            let pin = pins.next().expect("missing release verifier");
+            assert!(pins.next().is_none());
+            assert!(commit_oid(pin), "invalid {job} verifier revision {pin}");
+            pin
+        };
+        assert_eq!(revision("source"), revision("publish"));
     }
 
     fn pinned_release_verifier(workflow: &str) -> Option<String> {
