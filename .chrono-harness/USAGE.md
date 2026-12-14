@@ -14,6 +14,8 @@
 
 ## 本仓验证
 
+开发检查按平台选择配置。本机工具仅按实际使用的功能声明最低版本。安装时校验发行件，检查时保留源文件登记、锁文件和实际运行回执。证明步骤使用本仓安装并校验的 Verus 发行启动器。更改本机工具准入原则须经用户明确授权。参见 [冻结决定](https://github.com/chrono-harness/chrono-harness-main/issues/276)。
+
 产品位于 [`crates/test-git`](../crates/test-git)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
 原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
