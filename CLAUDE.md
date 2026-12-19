@@ -1,7 +1,7 @@
 <a id="chrono-harnesschrono-harness-test-git-工作说明"></a>
 # chrono-harness/chrono-harness-test-git guide
 
-[简体中文](.chrono-harness/USAGE.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Project index](https://github.com/chrono-harness/chrono-harness-main)
+[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Project index](https://github.com/chrono-harness/chrono-harness-main)
 
 <a id="本仓开发"></a>
 ## Development
@@ -13,7 +13,7 @@ On the first checkout run `mise trust`. Run `mise run harness-setup` at the star
 <a id="基础指令"></a>
 ## Shared instructions
 
-The default `all` in [rules.json](.chrono-harness/rules.json) selects current and future rules. Set `exclude` for exceptions, use `only` with `include` for an explicit list, or choose `off` to disable inheritance. Setup reports refresh failures and preserves the existing block. Keep local guidance outside it. See [attribution](docs/licenses/methodology-attribution.md) and [license](docs/licenses/trureturing-Apache-2.0.txt).
+The default `all` in [rules.json](.chrono-harness/rules.json) selects current and future rules. Set `exclude` for exceptions, use `only` with `include` for an explicit list, or choose `off` to disable inheritance. Setup reports refresh failures and preserves the existing block. Keep local guidance outside it. See [attribution](docs/licenses/methodology-attribution.md) ([中文](docs/licenses/methodology-attribution.zh-CN.md)) and [license](docs/licenses/trureturing-Apache-2.0.txt).
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
