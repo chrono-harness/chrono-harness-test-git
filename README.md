@@ -1,23 +1,50 @@
 # chrono-harness-test-git
 
-Rust 测试使用的 Git 命令替身。共享的模型覆盖工作树、索引、对象和引用的测试场景。可通过库的 `run` 接口提供指定的参数及输入，也可将二进制放在测试子进程独占的 PATH 中。
+[简体中文](README.zh-CN.md) · [Contributor guide](.chrono-harness/USAGE.md) · [Product contract](spec/catalog.json)
 
-源码与边界用例来自 [runner 测试的固定提交](https://github.com/chrono-harness/chrono-harness-runner/tree/5c9364711a47ab45242195f11ca350e5d2b858cf/crates/runner-tests/tests)。运行 `mise trust` 后，`./check.sh` 按本次 Git 变更执行登记的检查。修改 Git 替身会选中命令匹配及独立预期的 Verus 证明和原生用例，涵盖命令分派、工作树状态及 registration 的错误输出。
+Use this Git test double to run Rust tests against an isolated model of the working tree, index, objects and refs. Each case needs its own writable directory. The model and boundary cases come from [Runner’s tests](https://github.com/chrono-harness/chrono-harness-runner/tree/5c9364711a47ab45242195f11ca350e5d2b858cf/crates/runner-tests/tests).
 
-从本仓发行下载对应平台的 `chrono-test-git`、`chrono-test-git-profile` 和 `SHA256SUMS`。按资产文件名核对 SHA-256 后，将需要的可执行文件安装在工作树外。升级和回退使用对应标签的发行文件。
+## Run a first test
 
-`chrono-test-git` 在测试进程私有的 PATH 中充当 Git，接受 Git 参数、标准输入并维护测试仓库。用 `--version` 可读到 `git version fixture`。`chrono-test-git-profile` 供需要追踪参数和注入错误的测试使用。用 `CHRONO_TEST_GIT_PROFILE` 选择 `registration`、`event` 或 `scoped`，相应的环境变量与退出行为见 [profile 实现](crates/test-git/src/profile.rs)。
+1. Download `chrono-test-git`, `chrono-test-git-profile` for your platform and `SHA256SUMS` from [one release](https://github.com/chrono-harness/chrono-harness-test-git/releases). Compare each downloaded file’s SHA-256 with the entry for its exact asset name. Stop on mismatch. Install the verified programs under their command names outside the working tree. Upgrade or roll back by repeating this procedure with another tag.
+2. In a new temporary directory with those commands on your test PATH, run the example below. Both commands print `git version fixture` and exit 0. The second appends `--version` and a newline to `profile.trace`.
 
-`status` 的两列分别比较 HEAD 与索引、索引与工作树。`core.filemode=false` 忽略工作树仅有的模式变化。状态函数消费仓库模型解码的条目和配置、文件系统适配器观察到的模式和内容 OID，以及忽略规则的匹配结果。两个命令证明根检查状态与记录分隔符，原生用例核对命令输出和遍历错误顺序。
+```sh
+chrono-test-git --version
+env -u CHRONO_AMBIENT_PROBE CHRONO_TEST_GIT_PROFILE=registration \
+  BOUND_FACTS_VALUE=declared CHRONO_FACTS_TRACE="$PWD/profile.trace" \
+  FACTS_GIT_MODE=pass chrono-test-git-profile --version
+```
 
-终止错误的证明根覆盖 read、version、probe 和 fetch 的适用条件，以及退出码、原始输出、错误前缀和是否读完 stdin。原生适配器执行实际 IO；runner 的登记 Git 用例直接读取子进程结果。超时、输出上限和文件替换另由相应行为用例验证。
+3. For a caller that launches Git, put a private copy of `chrono-test-git` named `git` first on the child’s PATH. Supply Git arguments and stdin and capture stdout, stderr and status separately. For an in-process test, pass the directory, string arguments and input bytes to [`run`](crates/test-git/src/lib.rs). It returns output bytes or an error string.
 
-浅克隆和浅补取共用深度遍历。命令证明根核对何时记录浅边界和继续访问物理父项、补取何时写对象或更新边界，以及单对象读取和可遍历父项的选择。原生适配器提供已解码的父项、目录和对象存在观测，执行对象读取、复制与元数据写入。原生用例读取同一仓库的原始提交头、`rev-list` 输出和 `FETCH_HEAD`。
+## Reproduce a failure
 
-## 本地检查产物
+Use the profile executable under its own name. Set `CHRONO_TEST_GIT_PROFILE` to a row below. Set the bound variable to `declared`, unset the ambient variable, and provide a private writable trace path and a mode.
 
-本仓的单元和汇总检查在各自的业务目录发布原件。判官读回本次 Verus 编译库及依赖文件后，成功的操作会释放这两份文件。检查报告的保留窗口为 24 小时，需要长期保存的报告及其引用原件须在窗口内按相对路径转存，并在检出外读回。
+| Profile | Bound | Ambient | Trace | Mode |
+| --- | --- | --- | --- | --- |
+| `registration` | `BOUND_FACTS_VALUE` | `CHRONO_AMBIENT_PROBE` | `CHRONO_FACTS_TRACE` | `FACTS_GIT_MODE` |
+| `event` | `BOUND_EVENT_VALUE` | `CHRONO_EVENT_AMBIENT` | `EVENT_TRACE` | `EVENT_GIT_MODE` |
+| `scoped` | `BOUND_SCOPED_VALUE` | `SCOPED_AMBIENT` | `SCOPED_TRACE` | `SCOPED_GIT_MODE` |
 
-运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
+Change `pass` to `version-exit` in the example. Expect exit 19, bytes `61 00 62` on stdout and `version-failed` on stderr. Read bytes directly so the embedded NUL survives. Restore `pass` to delegate to the normal fixture.
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list test-git` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+If no trace appears, check the executable name (`git` exits 83), profile (unknown exits 84), bound value (81) and nonempty ambient value (82). These checks precede tracing. The trace appends space-separated arguments before mode selection. Unknown modes exit 84 after tracing. For timeouts and streaming output, enforce bounds in the caller. Use a disposable private executable for replacement tests. See [dispatch](crates/test-git/src/profile.rs) and [mode conditions](crates/test-git/src/profile_failure.rs).
+
+## Interpret results
+
+- The two status columns compare HEAD to index, then index to working tree. `core.filemode=false` ignores mode-only working tree changes. The model supplies decoded entries and configuration. The adapter supplies observed modes, content IDs and ignore matches. Proofs cover state and record separators. Native cases check command output and traversal error order.
+- Terminal failure proofs cover read, version, probe and fetch conditions, exit codes, raw output, error prefixes and stdin consumption. The adapter performs I/O. Runner’s registration cases inspect the child result. Behavioral cases exercise timeout, output limits and replacement.
+- Shallow clone and fetch share depth traversal. Proofs cover boundary recording, physical parent traversal, object writes, boundary updates and parent visibility. The adapter observes decoded parents, directories and objects, reads and copies objects and writes metadata. Native cases compare raw commit headers, `rev-list` and `FETCH_HEAD` in one repository.
+
+<a id="本地检查产物"></a>
+## Preserve local evidence
+
+Unit and collection checks publish originals in their own directories. Successful operations release the Verus library and dependency file after the judge reads them. To retain reports beyond 24 hours, copy reports and referenced originals together with relative paths and verify the copy outside the checkout.
+
+Run `mise run harness-maintain-checks` for one maintenance pass. Expired successful reports are released after reading and delivery obligations end. Later passes reclaim unreferenced originals. Files remain on disk until a business event or explicit maintenance triggers a pass.
+
+## Contribute
+
+Follow [setup and checks](.chrono-harness/USAGE.md). Changes to the fixture select registered Verus proofs for command matching and independent expectations plus native command, status and registration error cases. Update behavior, acceptance and prerequisites in the [canonical catalog](spec/catalog.json) and its [Chinese translation](spec/catalog.zh-CN.json) in the same PR. The English acceptance text determines binding keys. From the entry repository run `mise exec -- chrono-spec list test-git`. See the [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md).
