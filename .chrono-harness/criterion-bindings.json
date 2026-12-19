@@ -1,9 +1,9 @@
 [
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"source","path":"crates/test-git/src/lib.rs","owner":"test-git"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"source","path":"crates/test-git/src/main.rs","owner":"test-git"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"proof","path":"crates/test-git/src/lib.rs","owner":"test-git"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"test","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"host","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
-  {"requirement":"test-git/git-fixture","criterion":"a05bacf028678ca0874685ec1aa4e2ce87f9cd12","kind":"rule","rule":"test.external-commands","repository":"chrono-harness/chrono-harness-instructions","sha256":"115b32d9225a2f41c78e978bf5f137775204075d29fab4e884aecf311aa59c31"}
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"source","path":"crates/test-git/src/lib.rs","owner":"test-git"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"source","path":"crates/test-git/src/main.rs","owner":"test-git"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"proof","path":"crates/test-git/src/lib.rs","owner":"test-git"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"test","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"host","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"rule","rule":"test.external-commands","repository":"chrono-harness/chrono-harness-instructions","sha256":"224a14a714e43472f1a026eb5044553710eb6edc415e1b46f2373c201ade2efe"}
 ]
