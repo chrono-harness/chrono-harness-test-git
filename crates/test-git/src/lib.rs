@@ -111,6 +111,68 @@ pub fn global_option(arg: &str, git_dir_prefix: bool) -> (option: GlobalOption)
     else { GlobalOption::Command }
 }
 
+pub enum RootChange<'a> { Directory(&'a str), GitDir(&'a str) }
+
+pub open spec fn has_prefix(s: &str, p: &str) -> bool {
+    p.spec_bytes().len() <= s.spec_bytes().len()
+        && s.spec_bytes().take(p.spec_bytes().len() as int) == p.spec_bytes()
+}
+
+pub open spec fn global_plan<'a>(a: Seq<&'a str>, i: int, disable: bool, changes: Seq<RootChange<'a>>)
+    -> Result<(int, bool, Seq<RootChange<'a>>), &'static str>
+    decreases a.len() - i,
+{
+    if i < 0 || i >= a.len() { Err("empty fixture command") }
+    else if a[i]@ == "-C"@ {
+        if i + 1 == a.len() { Err("missing -C") }
+        else { global_plan(a, i + 2, disable, changes.push(RootChange::Directory(a[i+1]))) }
+    } else if has_prefix(a[i], "--git-dir=") {
+        global_plan(a, i+1, disable, changes.push(RootChange::GitDir(a[i])))
+    } else if a[i]@ == "-c"@ {
+        if i+1 == a.len() { Err("empty fixture command") } else { global_plan(a, i+2, disable, changes) }
+    }
+    else if a[i]@ == "--no-optional-locks"@ || a[i]@ == "--literal-pathspecs"@ {
+        global_plan(a, i+1, disable, changes)
+    } else if a[i]@ == "--no-replace-objects"@ { global_plan(a, i+1, true, changes) }
+    else { Ok((i, disable, changes)) }
+}
+
+pub fn parse_globals<'a>(a: &[&'a str])
+    -> (result: Result<(usize, bool, Vec<RootChange<'a>>), &'static str>)
+    ensures match result {
+        Err(reason) => global_plan(a@, 0, false, Seq::empty()) == Err(reason),
+        Ok((i, disable, changes)) => i < a.len()
+            && global_plan(a@, 0, false, Seq::empty()) == Ok((i as int, disable, changes@)),
+    },
+{
+    let mut i = 0usize;
+    let mut disable = false;
+    let mut changes = Vec::new();
+    while i < a.len()
+        invariant i <= a.len(),
+            global_plan(a@, 0, false, Seq::empty()) == global_plan(a@, i as int, disable, changes@),
+        decreases a.len() - i,
+    {
+        let arg = a[i];
+        match global_option(arg, literal_prefix(arg.as_bytes(), "--git-dir=".as_bytes())) {
+            GlobalOption::Directory => {
+                if i + 1 == a.len() { return Err("missing -C"); }
+                changes.push(RootChange::Directory(a[i+1]));
+                i += 2;
+            }
+            GlobalOption::GitDir => { changes.push(RootChange::GitDir(arg)); i += 1; }
+            GlobalOption::Config => {
+                if i + 1 == a.len() { return Err("empty fixture command"); }
+                i += 2;
+            }
+            GlobalOption::Ignore => i += 1,
+            GlobalOption::NoReplace => { disable = true; i += 1; }
+            GlobalOption::Command => return Ok((i, disable, changes)),
+        }
+    }
+    Err("empty fixture command")
+}
+
 pub enum EntryPoint { Version, Options, Commit, CheckRef, Init, Clone, Repository }
 
 pub fn entry_point(arg: &str, n: usize) -> (result: EntryPoint)
@@ -149,6 +211,71 @@ pub fn clone_step(arg: &str, inline_depth: bool, dash: bool) -> (result: CloneSt
     else if inline_depth { CloneStep::InlineDepth }
     else if dash { CloneStep::Unsupported }
     else { CloneStep::Operand }
+}
+
+pub enum CloneError<'a> { Branch, Depth, Unsupported(&'a str) }
+pub enum CloneDepth<'a> { Separate(&'a str), Inline(&'a str) }
+
+pub open spec fn clone_plan<'a>(a: Seq<&'a str>, i: int, paths: Seq<&'a str>,
+    branch: Option<&'a str>, depth: Option<CloneDepth<'a>>)
+    -> Result<(Seq<&'a str>, Option<&'a str>, Option<CloneDepth<'a>>), CloneError<'a>>
+    decreases a.len() - i,
+{
+    if i < 0 || i >= a.len() { Ok((paths, branch, depth)) }
+    else {
+        let v = a[i];
+        if v@ == "--branch"@ || v@ == "-b"@ {
+            if i+1 == a.len() { Err(CloneError::Branch) }
+            else { clone_plan(a, i+2, paths, Some(a[i+1]), depth) }
+        } else if v@ == "--depth"@ {
+            if i+1 == a.len() { Err(CloneError::Depth) }
+            else { clone_plan(a, i+2, paths, branch, Some(CloneDepth::Separate(a[i+1]))) }
+        } else if v@ == "--quiet"@ || v@ == "-q"@ || v@ == "--bare"@ || v@ == "--no-local"@
+            || v@ == "--no-hardlinks"@ || v@ == "--no-checkout"@ {
+            clone_plan(a, i+1, paths, branch, depth)
+        } else if has_prefix(v, "--depth=") {
+            clone_plan(a, i+1, paths, branch, Some(CloneDepth::Inline(v)))
+        } else if is_option(v) { Err(CloneError::Unsupported(v)) }
+        else { clone_plan(a, i+1, paths.push(v), branch, depth) }
+    }
+}
+
+pub fn parse_clone<'a>(a: &[&'a str])
+    -> (r: Result<(Vec<&'a str>, Option<&'a str>, Option<CloneDepth<'a>>), CloneError<'a>>)
+    ensures clone_plan(a@, 0, Seq::empty(), None, None) == match r {
+        Err(e) => Err(e),
+        Ok((paths, branch, depth)) => Ok((paths@, branch, depth)),
+    },
+{
+    let mut paths = Vec::new();
+    let mut branch = None;
+    let mut depth = None;
+    let mut i = 0usize;
+    while i < a.len()
+        invariant i <= a.len(), clone_plan(a@, 0, Seq::empty(), None, None)
+            == clone_plan(a@, i as int, paths@, branch, depth),
+        decreases a.len() - i,
+    {
+        let v = a[i];
+        let bytes = v.as_bytes();
+        match clone_step(v, literal_prefix(bytes, "--depth=".as_bytes()), bytes.len() > 0 && bytes[0] == b'-') {
+            CloneStep::Branch => {
+                if i+1 == a.len() { return Err(CloneError::Branch); }
+                branch = Some(a[i+1]);
+                i += 2;
+            }
+            CloneStep::Depth => {
+                if i+1 == a.len() { return Err(CloneError::Depth); }
+                depth = Some(CloneDepth::Separate(a[i+1]));
+                i += 2;
+            }
+            CloneStep::Flag => i += 1,
+            CloneStep::InlineDepth => { depth = Some(CloneDepth::Inline(v)); i += 1; }
+            CloneStep::Unsupported => return Err(CloneError::Unsupported(v)),
+            CloneStep::Operand => { paths.push(v); i += 1; }
+        }
+    }
+    Ok((paths, branch, depth))
 }
 
 pub fn clone_paths<'a>(args: &[&'a str], bare: bool, skip: bool)
@@ -694,6 +821,74 @@ fn select_operation(command: &str, n: usize, x: &str, y: &str, z: &str, w: &str,
         else if command == "reflog" { Reflog }
         else if command == "worktree" { Worktree }
         else { Unsupported }
+}
+
+pub open spec fn worktree_plan<'a>(a: Seq<&'a str>, i: int, paths: Seq<&'a str>,
+    branch: Option<&'a str>, reason: Option<&'a str>)
+    -> Result<(Seq<&'a str>, Option<&'a str>, Option<&'a str>), &'static str>
+    decreases a.len() - i,
+{
+    if i < 0 || i >= a.len() { Ok((paths, branch, reason)) }
+    else {
+        let v = a[i]@;
+        if v == "--"@ { Ok((a.skip(i+1), branch, reason)) }
+        else if v == "-b"@ || v == "-B"@ || v == "-qb"@ {
+            if i+1 == a.len() || a[i+1]@ == "--"@ { Err("missing worktree branch") }
+            else { worktree_plan(a, i+2, paths, if branch.is_some() { branch } else { Some(a[i+1]) }, reason) }
+        } else if v == "--reason"@ {
+            if i+1 == a.len() || a[i+1]@ == "--"@ { Err("missing worktree reason") }
+            else { worktree_plan(a, i+2, paths, branch, if reason.is_some() { reason } else { Some(a[i+1]) }) }
+        } else if is_option(a[i]) { worktree_plan(a, i+1, paths, branch, reason) }
+        else { worktree_plan(a, i+1, paths.push(a[i]), branch, reason) }
+    }
+}
+
+/// A missing option value must fail before any directory, gitfile or lock is written.
+pub fn parse_worktree<'a>(a: &[&'a str])
+    -> (r: Result<(Vec<&'a str>, Option<&'a str>, Option<&'a str>), &'static str>)
+    ensures worktree_plan(a@, 0, Seq::empty(), None, None) == match r {
+        Err(e) => Err(e),
+        Ok((paths, branch, reason)) => Ok((paths@, branch, reason)),
+    },
+{
+    let mut paths = Vec::new();
+    let mut branch = None;
+    let mut reason = None;
+    let mut i = 0usize;
+    while i < a.len()
+        invariant i <= a.len(), worktree_plan(a@, 0, Seq::empty(), None, None)
+            == worktree_plan(a@, i as int, paths@, branch, reason),
+        decreases a.len() - i,
+    {
+        let v = a[i];
+        if v == "--" {
+            let mut rest = Vec::new();
+            let mut j = i + 1;
+            while j < a.len()
+                invariant i < j <= a.len(), rest@ == a@.subrange(i+1, j as int),
+                decreases a.len() - j,
+            {
+                rest.push(a[j]);
+                j += 1;
+                assert(rest@ =~= a@.subrange(i+1, j as int));
+            }
+            assert(rest@ =~= a@.skip(i+1));
+            return Ok((rest, branch, reason));
+        } else if v == "-b" || v == "-B" || v == "-qb" {
+            if i+1 == a.len() || a[i+1] == "--" { return Err("missing worktree branch"); }
+            if branch.is_none() { branch = Some(a[i+1]); }
+            i += 2;
+        } else if v == "--reason" {
+            if i+1 == a.len() || a[i+1] == "--" { return Err("missing worktree reason"); }
+            if reason.is_none() { reason = Some(a[i+1]); }
+            i += 2;
+        } else {
+            let bytes = v.as_bytes();
+            if bytes.len() == 0 || bytes[0] != b'-' { paths.push(v); }
+            i += 1;
+        }
+    }
+    Ok((paths, branch, reason))
 }
 
 pub enum WorktreeAction { List, Add, Lock(bool), Remove, Prune, Repair, Move, Unknown }
@@ -1932,46 +2127,22 @@ mod runtime {
         )
     }
 
-    // verus-boundary fb680e0e82cead18c31ace752532267b52166cf30c49c1fcd5e0619a9bf272d7 Resolve -C paths, acquire the repository lock and invoke entry_point and operation effects, releasing the lock before hooks.
+    // verus-boundary 04f63f6632e4076e0d5f1d6a64871410ff794d3fedbe054f7c8ce2edb51407b2 Apply parse_globals path changes and parse_worktree before acquiring the lock for operation effects and hooks.
     pub fn run(mut root: PathBuf, raw: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
-        use super::{CommitError, GlobalOption};
-        let mut args = Vec::new();
-        let mut no_replace_objects = false;
-        let mut i = 0;
-        while i < raw.len() {
-            let arg = raw[i].as_str();
-            match super::global_option(arg, arg.starts_with("--git-dir=")) {
-                GlobalOption::Directory => {
-                    let p = PathBuf::from(raw.get(i + 1).ok_or("missing -C")?);
-                    root = if p.is_absolute() { p } else { root.join(p) };
-                    i += 2;
-                }
-                GlobalOption::GitDir => {
-                    root = PathBuf::from(arg.trim_start_matches("--git-dir="));
-                    i += 1;
-                }
-                GlobalOption::Config => {
-                    i += 2;
-                }
-                GlobalOption::Ignore => {
-                    i += 1;
-                }
-                GlobalOption::NoReplace => {
-                    no_replace_objects = true;
-                    i += 1;
-                }
-                GlobalOption::Command => {
-                    args.extend_from_slice(&raw[i..]);
-                    break;
-                }
+        use super::{CommitError, EntryPoint, RootChange};
+        let args: Vec<_> = raw.iter().map(String::as_str).collect();
+        let (start, no_replace_objects, changes) = super::parse_globals(&args)?;
+        for change in changes {
+            match change {
+                RootChange::Directory(p) => root.push(p),
+                RootChange::GitDir(p) => root = PathBuf::from(p.trim_start_matches("--git-dir=")),
             }
         }
-        let command = args.first().ok_or("empty fixture command")?.as_str();
+        let a = &args[start..];
+        let command = a[0];
         if !super::known_git_command(command) {
-            return Err(format!("unhandled Git fixture command: {args:?}"));
+            return Err(format!("unhandled Git fixture command: {a:?}"));
         }
-        let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        use super::EntryPoint;
         match super::entry_point(command, a.len()) {
             EntryPoint::Version => return Ok(b"git version fixture\n".to_vec()),
             EntryPoint::Options => {
@@ -1985,8 +2156,8 @@ mod runtime {
                     CommitError::Unsupported => format!("unhandled Git fixture argv: {a:?}"),
                 })?
             }
-            EntryPoint::Init => return init(root, &a),
-            EntryPoint::Clone => return clone_repository(&root, &a),
+            EntryPoint::Init => return init(root, a),
+            EntryPoint::Clone => return clone_repository(&root, a),
             EntryPoint::Repository => (),
             EntryPoint::CheckRef => {
                 let value = a.last().ok_or("missing ref")?;
@@ -2010,6 +2181,22 @@ mod runtime {
                 return Err("outside fixture repository".into());
             }
         }
+        use super::{Operation, WorktreeAction};
+        let operation = super::operation(a);
+        let worktree_args = match operation {
+            Operation::Worktree | Operation::AddWorktree => {
+                let action =
+                    super::worktree_action(a.get(1).copied().ok_or("missing worktree operation")?);
+                let values = match action {
+                    WorktreeAction::Add | WorktreeAction::Lock(_) => {
+                        super::parse_worktree(&a[2..])?
+                    }
+                    _ => Default::default(),
+                };
+                (action, values)
+            }
+            _ => (WorktreeAction::Unknown, Default::default()),
+        };
         let command_lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -2019,20 +2206,19 @@ mod runtime {
         command_lock.lock().map_err(|e| e.to_string())?;
         let mut repo = load(&root)?;
         let mut out = Vec::new();
-        use super::Operation;
-        match super::operation(&a) {
-            Operation::Add => return stage(&root, &mut repo, &a, input),
-            Operation::Commit => return record_commit(&root, &mut repo, &a),
-            Operation::CommitTree => return commit_tree(&root, &mut repo, &a),
-            Operation::RevParse => return rev_parse(&root, &mut repo, &a, no_replace_objects),
+        match operation {
+            Operation::Add => return stage(&root, &mut repo, a, input),
+            Operation::Commit => return record_commit(&root, &mut repo, a),
+            Operation::CommitTree => return commit_tree(&root, &mut repo, a),
+            Operation::RevParse => return rev_parse(&root, &mut repo, a, no_replace_objects),
             Operation::Show => {
                 let (oid, _) = object(&repo, a.last().unwrap(), !no_replace_objects)?;
                 out =
                     fs::read(common(&root).join("objects").join(oid)).map_err(|e| e.to_string())?;
             }
-            Operation::LsTree => return ls_tree(&mut repo, &a),
-            Operation::CatFile => return cat_file(&root, &mut repo, &a, input, no_replace_objects),
-            Operation::LsFiles => return ls_files(&root, &mut repo, &a),
+            Operation::LsTree => return ls_tree(&mut repo, a),
+            Operation::CatFile => return cat_file(&root, &mut repo, a, input, no_replace_objects),
+            Operation::LsFiles => return ls_files(&root, &mut repo, a),
             Operation::ConfigFormat => out = b"0\n".to_vec(),
             Operation::ConfigAdd => {
                 repo.config.insert(a[2].into(), a[3].into());
@@ -2055,8 +2241,8 @@ mod runtime {
                 tree(&repo, a[2])?;
                 out = changed_paths(&root, &repo, tree(&repo, a[2])?, false)?.into_bytes();
             }
-            Operation::UpdateIndex => return update_index(&root, &mut repo, &a),
-            Operation::UpdateRef => return update_ref(&root, &mut repo, &a),
+            Operation::UpdateIndex => return update_index(&root, &mut repo, a),
+            Operation::UpdateRef => return update_ref(&root, &mut repo, a),
             Operation::Restore => {
                 for path in a[1..].iter().filter(|p| **p != "--") {
                     let e = repo
@@ -2066,12 +2252,13 @@ mod runtime {
                     materialize(&root, path, e)?;
                 }
             }
-            Operation::Reset => return reset(&root, &mut repo, &a),
-            Operation::Checkout => return checkout_branch(&root, &mut repo, &a, command_lock),
-            Operation::Status => return status(&root, &mut repo, &a),
+            Operation::Reset => return reset(&root, &mut repo, a),
+            Operation::Checkout => return checkout_branch(&root, &mut repo, a, command_lock),
+            Operation::Status => return status(&root, &mut repo, a),
+            Operation::Worktree => return worktree(&root, &mut repo, a, worktree_args),
             Operation::AddWorktree => {
                 let previous = repo.worktrees.clone();
-                let output = worktree(&root, &mut repo, &a)?;
+                let output = worktree(&root, &mut repo, a, worktree_args)?;
                 let added = repo
                     .worktrees
                     .keys()
@@ -2082,7 +2269,7 @@ mod runtime {
                 run_hook(Path::new(&added))?;
                 return Ok(output);
             }
-            other => return extra(other, &root, &mut repo, &a, input),
+            other => return extra(other, &root, &mut repo, a, input),
         }
         Ok(out)
     }
@@ -2126,38 +2313,18 @@ mod runtime {
         Ok(vec![])
     }
 
-    // verus-boundary 4a2549087f46e13240910c05682a98fb872e50ffcb22cc9aa4a340c45cd866d9 Copy files and apply clone_step, clone_paths, valid_depth and walk_history to the destination.
+    // verus-boundary 71e69ecaf11b1d5bbd2b526b3a308da639c64047b50570ae9ecda234cb00f60a Populate the destination from parse_clone, clone_paths, valid_depth and walk_history results.
     fn clone_repository(root: &Path, a: &[&str]) -> Result<Vec<u8>, String> {
-        let mut operands = Vec::new();
-        let mut branch = None;
-        let mut depth = None;
-        let mut i = 1;
-        while i < a.len() {
-            let v = a[i];
-            use super::CloneStep;
-            match super::clone_step(v, v.starts_with("--depth="), v.starts_with('-')) {
-                CloneStep::Branch => {
-                    branch = Some(*a.get(i + 1).ok_or("missing clone branch")?);
-                    i += 2;
-                }
-                CloneStep::Depth => {
-                    depth = Some(*a.get(i + 1).ok_or("missing clone depth")?);
-                    i += 2;
-                }
-                CloneStep::Flag => i += 1,
-                CloneStep::InlineDepth => {
-                    depth = Some(v.trim_start_matches("--depth="));
-                    i += 1;
-                }
-                CloneStep::Unsupported => {
-                    return Err(format!("unsupported fixture clone option {v}"));
-                }
-                CloneStep::Operand => {
-                    operands.push(v);
-                    i += 1;
-                }
-            }
-        }
+        use super::{CloneDepth, CloneError};
+        let (operands, branch, depth) = super::parse_clone(&a[1..]).map_err(|e| match e {
+            CloneError::Branch => "missing clone branch".to_owned(),
+            CloneError::Depth => "missing clone depth".to_owned(),
+            CloneError::Unsupported(v) => format!("unsupported fixture clone option {v}"),
+        })?;
+        let depth = depth.map(|d| match d {
+            CloneDepth::Separate(value) => value,
+            CloneDepth::Inline(value) => value.trim_start_matches("--depth="),
+        });
         let bare = a.contains(&"--bare");
         let (source, target, checkout_files) =
             super::clone_paths(&operands, bare, a.contains(&"--no-checkout"))
@@ -3656,7 +3823,7 @@ mod runtime {
         )
         .2
     }
-    // verus-boundary 5754fa4cfdddb5d5d7412f1d396574368d55ab6880b705840bbd405079323bb8 Apply operation results to native files, tags, refs or the selected command adapter.
+    // verus-boundary 56deade01f6cb3ac98732a140b5e836d10ae16835b542108b6d3012c97e9fb9a Persist native files, tags and refs for the remaining operation variants.
     fn extra(
         operation: super::Operation,
         root: &Path,
@@ -3716,17 +3883,24 @@ mod runtime {
             }
             Operation::Diff => return diff(root, repo, a),
             Operation::Reflog => return reflog(root, a),
-            Operation::Worktree => return worktree(root, repo, a),
             _ => return Err(format!("unhandled Git fixture command: {a:?}")),
         }
         Ok(Vec::new())
     }
-    // verus-boundary 21025b33869b041515e4635de19482432f5874cc6cfd0cd68b5c740acb35cc73 Read and persist administrative records for worktree_action, linked_branch, worktree_add_effect and worktree_removal.
-    fn worktree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+    // verus-boundary 43854386e763909b079a5d1389386e2a7021e88fc92afa54b777b7c8fa338bfa Apply parse_worktree, linked_branch, worktree_add_effect and worktree_removal results to administrative files.
+    fn worktree(
+        root: &Path,
+        repo: &mut Repository,
+        a: &[&str],
+        (action, (operands, new, reason)): (
+            super::WorktreeAction,
+            (Vec<&str>, Option<&str>, Option<&str>),
+        ),
+    ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         let common = common(root);
         use super::WorktreeAction;
-        match super::worktree_action(a.get(1).copied().ok_or("missing worktree operation")?) {
+        match action {
             WorktreeAction::List => {
                 let mut paths = vec![(repo.main_root.clone(), common.clone())];
                 paths.extend(
@@ -3768,24 +3942,6 @@ mod runtime {
                 }
             }
             WorktreeAction::Add => {
-                let at = a.iter().position(|p| *p == "--");
-                let operands: Vec<_> = if let Some(i) = at {
-                    a[i + 1..].to_vec()
-                } else {
-                    let mut v = vec![];
-                    let mut i = 2;
-                    while i < a.len() {
-                        if matches!(a[i], "-b" | "-B" | "-qb" | "--reason") {
-                            i += 2;
-                        } else if a[i].starts_with('-') {
-                            i += 1;
-                        } else {
-                            v.push(a[i]);
-                            i += 1;
-                        }
-                    }
-                    v
-                };
                 let path = PathBuf::from(operands.first().ok_or("missing worktree path")?);
                 let revision = operands.get(1).copied().unwrap_or("HEAD");
                 let oid = resolve(repo, revision);
@@ -3811,10 +3967,6 @@ mod runtime {
                 save(root, repo)?;
                 let mut linked = load(root)?;
                 linked.index.clear();
-                let new = a
-                    .iter()
-                    .position(|p| matches!(*p, "-b" | "-B" | "-qb"))
-                    .map(|i| a[i + 1]);
                 linked.branch = super::linked_branch(new, a.contains(&"--detach"), revision)
                     .map(|name| format!("refs/heads/{name}"))
                     .unwrap_or_default();
@@ -3823,11 +3975,6 @@ mod runtime {
                 }
                 linked.head = oid.clone();
                 let lock = a.contains(&"--lock");
-                let reason = if lock {
-                    a.iter().position(|p| *p == "--reason").map(|i| a[i + 1])
-                } else {
-                    None
-                };
                 let (checkout_files, reason) =
                     super::worktree_add_effect(a.contains(&"--no-checkout"), lock, reason);
                 if checkout_files {
@@ -3841,14 +3988,10 @@ mod runtime {
                 }
             }
             WorktreeAction::Lock(lock) => {
-                let path = Path::new(a.last().ok_or("missing worktree path")?);
+                let path = Path::new(operands.last().ok_or("missing worktree path")?);
                 let locked = metadata(path).join("locked");
                 if lock {
-                    let reason = a
-                        .iter()
-                        .position(|p| *p == "--reason")
-                        .map(|i| a[i + 1])
-                        .unwrap_or("locked");
+                    let reason = reason.unwrap_or("locked");
                     fs::write(locked, format!("{reason}\n")).map_err(|e| e.to_string())?;
                 } else {
                     fs::remove_file(locked).map_err(|e| e.to_string())?;

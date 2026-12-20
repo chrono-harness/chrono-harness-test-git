@@ -120,6 +120,106 @@ fn ref_and_merge_rejections_keep_the_original_entry() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn malformed_worktree_options_fail_before_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    let command_lock = root.path().join(".git/fixture-command.lock");
+    assert!(!command_lock.exists());
+    assert_eq!(
+        run(&["worktree", "add", "-b"]),
+        Err("missing worktree branch".into())
+    );
+    assert!(!command_lock.exists());
+    run(&["commit", "-m", "base"]).unwrap();
+    let target = root.path().join("linked");
+    let path = target.to_str().unwrap();
+    let before = run(&["worktree", "list"]).unwrap();
+    let fixture = root.path().join(".git/fixture.json");
+    let snapshot = std::fs::read(&fixture).unwrap();
+    let admin = root.path().join(".git/worktrees/linked");
+    for flag in ["-b", "-B", "-qb"] {
+        assert_eq!(
+            run(&["worktree", "add", path, flag]),
+            Err("missing worktree branch".into())
+        );
+        assert!(!target.exists());
+    }
+    assert_eq!(
+        run(&["worktree", "add", "--lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert_eq!(
+        run(&["worktree", "lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert!(!target.exists());
+    assert!(!admin.exists());
+    assert_eq!(std::fs::read(&fixture).unwrap(), snapshot);
+    assert_eq!(run(&["worktree", "list"]).unwrap(), before);
+    run(&["worktree", "add", "-b", "side", "--", path, "HEAD"]).unwrap();
+    let after = run(&["worktree", "list"]).unwrap();
+    assert!(
+        String::from_utf8(after)
+            .unwrap()
+            .contains("refs/heads/side")
+    );
+    run(&["worktree", "lock", "--reason", "protected", path]).unwrap();
+    let locked = admin.join("locked");
+    let record = std::fs::read(&fixture).unwrap();
+    assert_eq!(std::fs::read(&locked).unwrap(), b"protected\n");
+    assert_eq!(
+        run(&["worktree", "lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert_eq!(std::fs::read(&locked).unwrap(), b"protected\n");
+    assert_eq!(std::fs::read(&fixture).unwrap(), record);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn global_and_clone_parsing_respect_option_values_and_the_first_command() {
+    use git::{CloneDepth, RootChange};
+    assert!(matches!(git::parse_globals(&["-C"]), Err("missing -C")));
+    assert!(matches!(
+        git::parse_globals(&["-c"]),
+        Err("empty fixture command")
+    ));
+    let Ok((start, disable, changes)) = git::parse_globals(&[
+        "-c",
+        "--no-replace-objects",
+        "-C",
+        "a",
+        "--git-dir=b",
+        "show",
+        "-C",
+    ]) else {
+        panic!()
+    };
+    assert_eq!(start, 5);
+    assert!(!disable);
+    assert!(matches!(
+        changes.as_slice(),
+        [
+            RootChange::Directory("a"),
+            RootChange::GitDir("--git-dir=b")
+        ]
+    ));
+    let Ok((paths, branch, depth)) =
+        git::parse_clone(&["--branch", "-q", "--depth", "1", "from", "--depth=2", "to"])
+    else {
+        panic!()
+    };
+    assert_eq!(paths, ["from", "to"]);
+    assert_eq!(branch, Some("-q"));
+    assert!(matches!(depth, Some(CloneDepth::Inline("--depth=2"))));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
