@@ -27,7 +27,7 @@
             "--output-json",
             "--compile",
             "--emit=link={operation_state}/verify.test-git-commands.rlib,dep-info={operation_state}/verify.test-git-commands.rlib.d",
-            "crates/test-git/src/lib.rs",
+            "crates/test-git/src/main.rs",
             "-o",
             "{operation_state}/verify.test-git-commands.rlib",
             "-Zchecksum-hash-algorithm=sha256"
@@ -49,7 +49,7 @@
             "--output-json",
             "--compile",
             "--emit=link={operation_state}/verify.test-git-profile-failures.rlib,dep-info={operation_state}/verify.test-git-profile-failures.rlib.d",
-            "crates/test-git/src/profile_failure.rs",
+            "crates/test-git/src/bin/chrono-test-git-profile.rs",
             "-o",
             "{operation_state}/verify.test-git-profile-failures.rlib",
             "-Zchecksum-hash-algorithm=sha256"
@@ -58,6 +58,14 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
+        },
+        "contracts": {
+          "operation": "validate.test-git-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
         }
       },
       "language": "rust"

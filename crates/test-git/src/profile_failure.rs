@@ -137,22 +137,62 @@ pub open spec fn describes(r: Failure, code: int, stdout: Seq<char>, prefix: Opt
         && r.stderr@ == stderr && r.drain_stdin == drain
 }
 
+pub open spec fn terminal(mode: Seq<char>, tree: bool, version: bool, probe: bool, fetch: bool) -> bool {
+    (mode == "read-failure"@ && tree) || (mode == "version-exit"@ && version)
+        || ((mode == "probe-failure"@ || mode == "full-probe-failure"@ || mode == "scope-probe-failure"@) && probe)
+        || (mode == "full-fetch-failure"@ && fetch)
+}
+
+pub open spec fn failure_bytes(r: Failure, mode: Seq<char>, registration: bool, tree: bool, version: bool,
+    probe: bool, fetch: bool) -> bool {
+    if mode == "read-failure"@ && tree {
+        describes(r, 17, "a\0b"@, None, if registration { "selected-facts-failure"@ } else { "chosen-failure"@ }, false)
+    } else if mode == "version-exit"@ && version { describes(r, 19, "a\0b"@, None, "version-failed"@, false) }
+    else if mode == "probe-failure"@ && probe { describes(r, 73, ""@, Some(255u8), "original-probe\n"@, true) }
+    else if mode == "full-probe-failure"@ && probe { describes(r, 29, ""@, Some(255u8), "broken"@, false) }
+    else if mode == "full-fetch-failure"@ && fetch { describes(r, 31, ""@, Some(254u8), "fetch-failure"@, false) }
+    else { describes(r, 29, ""@, Some(255u8), "scope-probe-failure"@, false) }
+}
+
+pub enum Response { Stop(Failure), Continue(Action) }
+
+pub fn response(mode: &str, registration: bool, args: Arguments) -> (r: Response)
+    ensures match r {
+        Response::Stop(f) => terminal(mode@, args.tree, args.version, args.probe, args.fetch)
+            && failure_bytes(f, mode@, registration, args.tree, args.version, args.probe, args.fetch),
+        Response::Continue(a) => !terminal(mode@, args.tree, args.version, args.probe, args.fetch)
+            && a == selected_action(mode@, registration, args),
+    },
+{
+    match terminal_failure(mode, registration, args.tree, args.version, args.probe, args.fetch) {
+        Some(f) => Response::Stop(f),
+        None => Response::Continue(nonterminal_action(mode, registration, args)),
+    }
+}
+
+pub fn probe_suffix(extra: bool) -> (suffix: &'static str)
+    ensures suffix@ == if extra { " commit\nextra\n"@ } else { " blob\n"@ },
+{
+    if extra { " commit\nextra\n" } else { " blob\n" }
+}
+
+pub fn probe_oid(bytes: &[u8]) -> (oid: &[u8])
+    ensures oid@ == if bytes.len() > 0 && bytes@[bytes.len() - 1] == 10 {
+        bytes@.take(bytes.len() - 1)
+    } else { bytes@ },
+{
+    if bytes.len() > 0 && bytes[bytes.len() - 1] == b'\n' {
+        vstd::slice::slice_subrange(bytes, 0, bytes.len() - 1)
+    } else { bytes }
+}
+
 pub fn terminal_failure(mode: &str, registration: bool, tree: bool, version: bool, probe: bool, fetch: bool)
     -> (result: Option<Failure>)
     ensures
-        (result.is_some() == ((mode@ == "read-failure"@ && tree)
-            || (mode@ == "version-exit"@ && version)
-            || ((mode@ == "probe-failure"@ || mode@ == "full-probe-failure"@ || mode@ == "scope-probe-failure"@) && probe)
-            || (mode@ == "full-fetch-failure"@ && fetch))),
+        result.is_some() == terminal(mode@, tree, version, probe, fetch),
         match result {
             Some(r) => {
-                if mode@ == "read-failure"@ && tree {
-                    describes(r, 17, "a\0b"@, None, if registration { "selected-facts-failure"@ } else { "chosen-failure"@ }, false)
-                } else if mode@ == "version-exit"@ && version { describes(r, 19, "a\0b"@, None, "version-failed"@, false) }
-                else if mode@ == "probe-failure"@ && probe { describes(r, 73, ""@, Some(255u8), "original-probe\n"@, true) }
-                else if mode@ == "full-probe-failure"@ && probe { describes(r, 29, ""@, Some(255u8), "broken"@, false) }
-                else if mode@ == "full-fetch-failure"@ && fetch { describes(r, 31, ""@, Some(254u8), "fetch-failure"@, false) }
-                else { describes(r, 29, ""@, Some(255u8), "scope-probe-failure"@, false) }
+                failure_bytes(r, mode@, registration, tree, version, probe, fetch)
             },
             None => true,
         },

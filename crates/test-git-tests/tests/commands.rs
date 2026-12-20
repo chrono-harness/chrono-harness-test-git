@@ -11,6 +11,260 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn history_handles_cycles_missing_parents_and_shallow_roots() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let graph = BTreeMap::from([
+        ("a".to_owned(), vec!["b".to_owned(), "root".to_owned()]),
+        ("b".to_owned(), vec!["a".to_owned(), "leaf".to_owned()]),
+        ("root".to_owned(), Vec::new()),
+    ]);
+    let (all, boundary, found) = git::walk_history(&graph, "a", None, Some("missing"));
+    assert!(!found && boundary.is_empty());
+    assert_eq!(
+        all,
+        BTreeSet::from(["a", "b", "root", "leaf"].map(str::to_owned))
+    );
+    let (selected, boundary, found) = git::walk_history(&graph, "a", Some(2), None);
+    assert!(!found);
+    assert_eq!(
+        selected,
+        BTreeSet::from(["a", "b", "root"].map(str::to_owned))
+    );
+    assert_eq!(boundary, BTreeSet::from(["b".to_owned()]));
+    assert!(git::walk_history(&graph, "b", None, Some("root")).2);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn routes_select_exact_argv_and_reject_missing_operands() {
+    use git::{Operation::*, operation};
+    assert!(matches!(
+        operation(&["config", "--local", "--get", "core.repositoryformatversion"]),
+        ConfigFormat
+    ));
+    assert!(matches!(operation(&["config", "--get", "name"]), ConfigGet));
+    assert!(matches!(operation(&["config", "name", "v"]), ConfigSet));
+    assert!(matches!(operation(&["config", "--get"]), Unsupported));
+    assert!(matches!(
+        operation(&["diff", "--name-only", "tip", "--"]),
+        DiffNames
+    ));
+    assert!(matches!(operation(&["diff", "--name-only", "tip"]), Diff));
+    assert!(matches!(operation(&["worktree", "add"]), AddWorktree));
+    assert!(matches!(operation(&["worktree", "remove"]), Worktree));
+    assert!(matches!(
+        operation(&["status", "-z", "--short", "--unknown"]),
+        Unsupported
+    ));
+    assert!(matches!(operation(&["reset", "--hard"]), Unsupported));
+    assert!(matches!(operation(&[]), Unsupported));
+    assert!(git::check_commit(&["-q", "-m", "--amend"]).is_ok());
+    assert!(matches!(
+        git::check_commit(&["-q", "-m"]),
+        Err(git::CommitError::MissingMessage)
+    ));
+    assert!(matches!(
+        git::check_commit(&["--bad", "-m"]),
+        Err(git::CommitError::Unsupported)
+    ));
+    for name in ["add", "ls-files"] {
+        assert!(git::check_options(name, &["--", "ordinary"]));
+        assert!(!git::check_options(name, &["--", "ordinary", "--bad"]));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn unsupported_arguments_fail_before_repository_access() {
+    for args in [
+        vec!["commit", "-m"],
+        vec!["add", "--incorrect"],
+        vec!["ls-files", "-z", "--incorrect"],
+    ] {
+        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let err = git::run(std::path::PathBuf::new(), &args, &[]).unwrap_err();
+        assert!(
+            err == "missing fixture commit message"
+                || err.starts_with("unhandled Git fixture argv:")
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn ref_and_merge_rejections_keep_the_original_entry() {
+    assert_eq!(
+        git::ref_effect("HEAD", "", true, false),
+        Err("fixture update-ref compare failed")
+    );
+    assert_eq!(git::ref_effect("dev", "dev", false, true), Ok(Some(true)));
+    assert_eq!(
+        git::ref_effect("other", "dev", false, true),
+        Ok(Some(false))
+    );
+    assert!(!git::lease_allows("dev", "dev", "old", "different"));
+    assert!(git::lease_allows("other", "dev", "old", "different"));
+    assert_eq!(
+        git::merge_entry(Some(1), None, false, false, false),
+        (Some(1), true)
+    );
+    assert_eq!(
+        git::merge_entry(Some(1), None, false, true, false),
+        (None, false)
+    );
+    assert_eq!(
+        git::merge_entry(Some(1), Some(2), false, false, true),
+        (Some(1), false)
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn malformed_worktree_options_fail_before_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    let command_lock = root.path().join(".git/fixture-command.lock");
+    assert!(!command_lock.exists());
+    assert_eq!(
+        run(&["worktree", "add", "-b"]),
+        Err("missing worktree branch".into())
+    );
+    assert!(!command_lock.exists());
+    run(&["commit", "-m", "base"]).unwrap();
+    let target = root.path().join("linked");
+    let path = target.to_str().unwrap();
+    let before = run(&["worktree", "list"]).unwrap();
+    let fixture = root.path().join(".git/fixture.json");
+    let snapshot = std::fs::read(&fixture).unwrap();
+    let admin = root.path().join(".git/worktrees/linked");
+    for flag in ["-b", "-B", "-qb"] {
+        assert_eq!(
+            run(&["worktree", "add", path, flag]),
+            Err("missing worktree branch".into())
+        );
+        assert!(!target.exists());
+    }
+    assert_eq!(
+        run(&["worktree", "add", "--lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert_eq!(
+        run(&["worktree", "lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert!(!target.exists());
+    assert!(!admin.exists());
+    assert_eq!(std::fs::read(&fixture).unwrap(), snapshot);
+    assert_eq!(run(&["worktree", "list"]).unwrap(), before);
+    run(&["worktree", "add", "-b", "side", "--", path, "HEAD"]).unwrap();
+    let after = run(&["worktree", "list"]).unwrap();
+    assert!(
+        String::from_utf8(after)
+            .unwrap()
+            .contains("refs/heads/side")
+    );
+    run(&["worktree", "lock", "--reason", "protected", path]).unwrap();
+    let locked = admin.join("locked");
+    let record = std::fs::read(&fixture).unwrap();
+    assert_eq!(std::fs::read(&locked).unwrap(), b"protected\n");
+    assert_eq!(
+        run(&["worktree", "lock", path, "--reason"]),
+        Err("missing worktree reason".into())
+    );
+    assert_eq!(std::fs::read(&locked).unwrap(), b"protected\n");
+    assert_eq!(std::fs::read(&fixture).unwrap(), record);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn global_and_clone_parsing_respect_option_values_and_the_first_command() {
+    use git::{CloneDepth, RootChange};
+    assert!(matches!(git::parse_globals(&["-C"]), Err("missing -C")));
+    assert!(matches!(
+        git::parse_globals(&["-c"]),
+        Err("empty fixture command")
+    ));
+    let Ok((start, disable, changes)) = git::parse_globals(&[
+        "-c",
+        "--no-replace-objects",
+        "-C",
+        "a",
+        "--git-dir=b",
+        "show",
+        "-C",
+    ]) else {
+        panic!()
+    };
+    assert_eq!(start, 5);
+    assert!(!disable);
+    assert!(matches!(
+        changes.as_slice(),
+        [
+            RootChange::Directory("a"),
+            RootChange::GitDir("--git-dir=b")
+        ]
+    ));
+    let Ok((paths, branch, depth)) =
+        git::parse_clone(&["--branch", "-q", "--depth", "1", "from", "--depth=2", "to"])
+    else {
+        panic!()
+    };
+    assert_eq!(paths, ["from", "to"]);
+    assert_eq!(branch, Some("-q"));
+    assert!(matches!(depth, Some(CloneDepth::Inline("--depth=2"))));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn failed_commands_leave_the_persisted_ref_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    assert_eq!(
+        run(&["clone", "--depth"]),
+        Err("missing clone depth".into())
+    );
+    assert_eq!(
+        run(&["clone", "--branch"]),
+        Err("missing clone branch".into())
+    );
+    run(&["init", "--initial-branch=work"]).unwrap();
+    run(&["commit", "-m", "root"]).unwrap();
+    let before = run(&["rev-parse", "HEAD"]).unwrap();
+    assert_eq!(
+        run(&["update-ref", "-d", "HEAD", "stale"]),
+        Err("fixture update-ref compare failed".into())
+    );
+    assert_eq!(
+        run(&["merge", "--ff-only", "unknown"]),
+        Err("fixture merge is not fast-forward".into())
+    );
+    assert_eq!(
+        run(&["rev-parse", "--git-path"]),
+        Err("missing fixture Git path".into())
+    );
+    assert_eq!(
+        run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "HEAD"]).unwrap(),
+        b"work\n"
+    );
+    assert_eq!(
+        run(&["show-ref", "--hash", "refs/heads/work"]).unwrap(),
+        before
+    );
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), before);
+    run(&["remote", "add", "upstream", "local"]).unwrap();
+    assert_eq!(run(&["remote", "get-url", "upstream"]).unwrap(), b"local\n");
+    assert!(run(&["remote", "get-url", "--all", "upstream"]).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn version_cli_writes_complete_output_to_pipe() {
     let output = std::process::Command::new(env!("CHRONO_TEST_GIT_BIN"))
         .arg("--version")
