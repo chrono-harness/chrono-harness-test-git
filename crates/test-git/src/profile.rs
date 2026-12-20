@@ -70,12 +70,14 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a82777b34b0b0f7670d663494a1fd32a264bedd678ed5975b19e2054c1b9e4de Write the diagnostic to native stderr and terminate with the selected exit code.
 fn failure(bytes: &[u8], code: i32) -> ! {
     io::stderr().write_all(bytes).unwrap();
     process::exit(code);
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 673eea0697b5eea0605e1fdfdbf697cc81e6410a5e74c24abca91c6bd762cf26 Read raw environment and argv, append the trace and execute profile_bindings, environment_exit and response effects on the process streams and executable.
 pub fn main() -> io::Result<()> {
     let mut arguments = env::args_os();
     let program = arguments.next().unwrap();
@@ -106,33 +108,30 @@ pub fn main() -> io::Result<()> {
     drop(trace);
 
     let mode = env::var(bindings.mode).expect("registered Git fixture mode");
-    use crate::profile_failure::{Action, nonterminal_action, observe_arguments, terminal_failure};
+    use crate::profile_failure::{
+        Action, Response, observe_arguments, probe_oid, probe_suffix, response,
+    };
     let raw: Vec<_> = arguments.iter().map(|arg| arg.as_bytes()).collect();
     let flags = observe_arguments(&raw);
-    let registration = bindings.registration;
-    if let Some(result) = terminal_failure(
-        &mode,
-        registration,
-        flags.tree,
-        flags.version,
-        flags.probe,
-        flags.fetch,
-    ) {
-        if result.drain_stdin {
-            io::copy(&mut io::stdin(), &mut io::sink())?;
+    let action = match response(&mode, bindings.registration, flags) {
+        Response::Continue(action) => action,
+        Response::Stop(result) => {
+            if result.drain_stdin {
+                io::copy(&mut io::stdin(), &mut io::sink())?;
+            }
+            if !result.stdout.is_empty() {
+                io::stdout().write_all(result.stdout.as_bytes())?;
+                io::stdout().flush()?;
+            }
+            let mut stderr = io::stderr().lock();
+            if let Some(byte) = result.stderr_prefix {
+                stderr.write_all(&[byte])?;
+            }
+            stderr.write_all(result.stderr.as_bytes())?;
+            process::exit(result.code);
         }
-        if !result.stdout.is_empty() {
-            io::stdout().write_all(result.stdout.as_bytes())?;
-            io::stdout().flush()?;
-        }
-        let mut stderr = io::stderr().lock();
-        if let Some(byte) = result.stderr_prefix {
-            stderr.write_all(&[byte])?;
-        }
-        stderr.write_all(result.stderr.as_bytes())?;
-        process::exit(result.code);
-    }
-    match nonterminal_action(&mode, registration, flags) {
+    };
+    match action {
         Action::Delegate => {}
         Action::VersionTimeout { prefix, seconds } => {
             if prefix {
@@ -196,15 +195,8 @@ pub fn main() -> io::Result<()> {
         Action::ProbeReply { extra } => {
             let mut oid = Vec::new();
             io::stdin().lock().read_until(b'\n', &mut oid)?;
-            if oid.last() == Some(&b'\n') {
-                oid.pop();
-            }
-            io::stdout().write_all(&oid)?;
-            io::stdout().write_all(if !extra {
-                b" blob\n"
-            } else {
-                b" commit\nextra\n"
-            })?;
+            io::stdout().write_all(probe_oid(&oid))?;
+            io::stdout().write_all(probe_suffix(extra).as_bytes())?;
             return Ok(());
         }
         Action::Unknown => failure(b"unknown registered Git fixture mode\n", 84),

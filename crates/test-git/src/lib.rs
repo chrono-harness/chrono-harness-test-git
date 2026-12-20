@@ -1,6 +1,7 @@
 //! Finite command-boundary Git data for the explicitly registered test consumers.
 //! This is finite test data, not a Git implementation: unknown commands fail closed.
 #![allow(unexpected_cfgs)]
+use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
@@ -89,6 +90,732 @@ pub fn known_git_command(command: &str) -> (allowed: bool)
         || command == "worktree"
         || command == "tag"
         || command == "apply"
+}
+
+/// Global Git options are consumed before selecting the command.
+pub enum GlobalOption { Directory, GitDir, Config, Ignore, NoReplace, Command }
+
+pub fn global_option(arg: &str, git_dir_prefix: bool) -> (option: GlobalOption)
+    ensures option == if arg@ == "-C"@ { GlobalOption::Directory }
+        else if git_dir_prefix { GlobalOption::GitDir }
+        else if arg@ == "-c"@ { GlobalOption::Config }
+        else if arg@ == "--no-optional-locks"@ || arg@ == "--literal-pathspecs"@ { GlobalOption::Ignore }
+        else if arg@ == "--no-replace-objects"@ { GlobalOption::NoReplace }
+        else { GlobalOption::Command },
+{
+    if arg == "-C" { GlobalOption::Directory }
+    else if git_dir_prefix { GlobalOption::GitDir }
+    else if arg == "-c" { GlobalOption::Config }
+    else if arg == "--no-optional-locks" || arg == "--literal-pathspecs" { GlobalOption::Ignore }
+    else if arg == "--no-replace-objects" { GlobalOption::NoReplace }
+    else { GlobalOption::Command }
+}
+
+pub enum EntryPoint { Version, Options, Commit, CheckRef, Init, Clone, Repository }
+
+pub fn entry_point(arg: &str, n: usize) -> (result: EntryPoint)
+    ensures result == if arg@ == "--version"@ && n == 1 { EntryPoint::Version }
+        else if arg@ == "add"@ || arg@ == "ls-files"@ { EntryPoint::Options }
+        else if arg@ == "commit"@ { EntryPoint::Commit }
+        else if arg@ == "check-ref-format"@ { EntryPoint::CheckRef }
+        else if arg@ == "init"@ { EntryPoint::Init }
+        else if arg@ == "clone"@ { EntryPoint::Clone }
+        else { EntryPoint::Repository },
+{
+    if arg == "--version" && n == 1 { EntryPoint::Version }
+    else if arg == "add" || arg == "ls-files" { EntryPoint::Options }
+    else if arg == "commit" { EntryPoint::Commit }
+    else if arg == "check-ref-format" { EntryPoint::CheckRef }
+    else if arg == "init" { EntryPoint::Init }
+    else if arg == "clone" { EntryPoint::Clone }
+    else { EntryPoint::Repository }
+}
+
+pub enum CloneStep { Branch, Depth, Flag, InlineDepth, Unsupported, Operand }
+
+pub fn clone_step(arg: &str, inline_depth: bool, dash: bool) -> (result: CloneStep)
+    ensures result == if arg@ == "--branch"@ || arg@ == "-b"@ { CloneStep::Branch }
+        else if arg@ == "--depth"@ { CloneStep::Depth }
+        else if arg@ == "--quiet"@ || arg@ == "-q"@ || arg@ == "--bare"@ || arg@ == "--no-local"@
+            || arg@ == "--no-hardlinks"@ || arg@ == "--no-checkout"@ { CloneStep::Flag }
+        else if inline_depth { CloneStep::InlineDepth }
+        else if dash { CloneStep::Unsupported }
+        else { CloneStep::Operand },
+{
+    if arg == "--branch" || arg == "-b" { CloneStep::Branch }
+    else if arg == "--depth" { CloneStep::Depth }
+    else if arg == "--quiet" || arg == "-q" || arg == "--bare" || arg == "--no-local"
+            || arg == "--no-hardlinks" || arg == "--no-checkout" { CloneStep::Flag }
+    else if inline_depth { CloneStep::InlineDepth }
+    else if dash { CloneStep::Unsupported }
+    else { CloneStep::Operand }
+}
+
+pub fn clone_paths<'a>(args: &[&'a str], bare: bool, skip: bool)
+    -> (plan: Option<(&'a str, &'a str, bool)>)
+    ensures plan == if args.len() == 2 { Some((args@[0], args@[1], !bare && !skip)) } else { None },
+{
+    if args.len() == 2 { Some((args[0], args[1], !(bare || skip))) } else { None }
+}
+
+pub fn initial_settings<'a>(inline: Option<&'a str>, separate: Option<&'a str>, sha256: bool)
+    -> (settings: (&'a str, usize))
+    ensures settings.0 == match inline { Some(b) => b, None => match separate { Some(b) => b, None => "dev" } },
+        settings.1 == if sha256 { 64usize } else { 40usize },
+{
+    let branch = match inline { Some(b) => b, None => match separate { Some(b) => b, None => "dev" } };
+    (branch, if sha256 { 64 } else { 40 })
+}
+
+pub enum RevisionQuery { ShallowPath, BadPath, Path, Symbolic, Abbrev, Skip, Root, Common, Metadata, Bare,
+    Inside, Shallow, Format, Head, Short, Full, Tree, Unsupported, AtPath, Object }
+
+pub fn revision_query(value: &str, path: bool, short: bool, symbolic: bool, detached: bool,
+    tree: bool, dash: bool, colon: bool) -> (result: RevisionQuery)
+    ensures result == if path && value@ == "shallow"@ { RevisionQuery::ShallowPath }
+        else if path { RevisionQuery::BadPath }
+        else if value@ == "--git-path"@ { RevisionQuery::Path }
+        else if value@ == "--symbolic-full-name"@ { RevisionQuery::Symbolic }
+        else if value@ == "--abbrev-ref"@ { RevisionQuery::Abbrev }
+        else if value@ == "--verify"@ || value@ == "--revs-only"@ || value@ == "--end-of-options"@
+            || value@ == "--path-format=absolute"@ { RevisionQuery::Skip }
+        else if value@ == "--show-toplevel"@ { RevisionQuery::Root }
+        else if value@ == "--git-common-dir"@ { RevisionQuery::Common }
+        else if value@ == "--absolute-git-dir"@ || value@ == "--git-dir"@ { RevisionQuery::Metadata }
+        else if value@ == "--is-bare-repository"@ { RevisionQuery::Bare }
+        else if value@ == "--is-inside-work-tree"@ { RevisionQuery::Inside }
+        else if value@ == "--is-shallow-repository"@ { RevisionQuery::Shallow }
+        else if value@ == "--show-object-format"@ { RevisionQuery::Format }
+        else if value@ == "HEAD"@ && (short || symbolic) && detached { RevisionQuery::Head }
+        else if value@ == "HEAD"@ && short { RevisionQuery::Short }
+        else if value@ == "HEAD"@ && symbolic { RevisionQuery::Full }
+        else if tree { RevisionQuery::Tree }
+        else if dash { RevisionQuery::Unsupported }
+        else if colon { RevisionQuery::AtPath }
+        else { RevisionQuery::Object },
+{
+    if path && value == "shallow" { RevisionQuery::ShallowPath }
+    else if path { RevisionQuery::BadPath }
+    else if value == "--git-path" { RevisionQuery::Path }
+    else if value == "--symbolic-full-name" { RevisionQuery::Symbolic }
+    else if value == "--abbrev-ref" { RevisionQuery::Abbrev }
+    else if value == "--verify" || value == "--revs-only" || value == "--end-of-options"
+            || value == "--path-format=absolute" { RevisionQuery::Skip }
+    else if value == "--show-toplevel" { RevisionQuery::Root }
+    else if value == "--git-common-dir" { RevisionQuery::Common }
+    else if value == "--absolute-git-dir" || value == "--git-dir" { RevisionQuery::Metadata }
+    else if value == "--is-bare-repository" { RevisionQuery::Bare }
+    else if value == "--is-inside-work-tree" { RevisionQuery::Inside }
+    else if value == "--is-shallow-repository" { RevisionQuery::Shallow }
+    else if value == "--show-object-format" { RevisionQuery::Format }
+    else if value == "HEAD" && (short || symbolic) && detached { RevisionQuery::Head }
+    else if value == "HEAD" && short { RevisionQuery::Short }
+    else if value == "HEAD" && symbolic { RevisionQuery::Full }
+    else if tree { RevisionQuery::Tree }
+    else if dash { RevisionQuery::Unsupported }
+    else if colon { RevisionQuery::AtPath }
+    else { RevisionQuery::Object }
+}
+
+pub enum IndexAction { Remove, Flag(&'static str), Executable, Add, Invalid }
+
+pub fn index_action(n: usize, flag: &str, arg: &str) -> (result: IndexAction)
+    ensures result == if n == 2 && flag@ == "--force-remove"@ { IndexAction::Remove }
+        else if n == 2 && flag@ == "--skip-worktree"@ { IndexAction::Flag("S") }
+        else if n == 2 && flag@ == "--assume-unchanged"@ { IndexAction::Flag("h") }
+        else if n == 2 && (flag@ == "--no-skip-worktree"@ || flag@ == "--no-assume-unchanged"@) { IndexAction::Flag("H") }
+        else if n == 2 && flag@ == "--chmod=+x"@ { IndexAction::Executable }
+        else if n == 3 && flag@ == "--add"@ && arg@ == "--cacheinfo"@ { IndexAction::Add }
+        else { IndexAction::Invalid },
+{
+    if n == 2 && flag == "--force-remove" { IndexAction::Remove }
+    else if n == 2 && flag == "--skip-worktree" { IndexAction::Flag("S") }
+    else if n == 2 && flag == "--assume-unchanged" { IndexAction::Flag("h") }
+    else if n == 2 && (flag == "--no-skip-worktree" || flag == "--no-assume-unchanged") { IndexAction::Flag("H") }
+    else if n == 2 && flag == "--chmod=+x" { IndexAction::Executable }
+    else if n == 3 && flag == "--add" && arg == "--cacheinfo" { IndexAction::Add }
+    else { IndexAction::Invalid }
+}
+
+pub enum SymbolicRef { ReadHead, SetHead, Read, Set, Invalid }
+
+pub fn symbolic_action(n: usize, name: &str, attached: bool) -> (result: SymbolicRef)
+    ensures result == if n == 1 && name@ == "HEAD"@ && attached { SymbolicRef::ReadHead }
+        else if n == 2 && name@ == "HEAD"@ { SymbolicRef::SetHead }
+        else if n == 1 { SymbolicRef::Read }
+        else if n == 2 { SymbolicRef::Set }
+        else { SymbolicRef::Invalid },
+{
+    if n == 1 && name == "HEAD" && attached { SymbolicRef::ReadHead }
+    else if n == 2 && name == "HEAD" { SymbolicRef::SetHead }
+    else if n == 1 { SymbolicRef::Read }
+    else if n == 2 { SymbolicRef::Set }
+    else { SymbolicRef::Invalid }
+}
+
+pub enum RemoteAction { Set, Read, PushUrls, Invalid }
+
+pub fn remote_action(n: usize, op: &str, x: &str, y: &str) -> (result: RemoteAction)
+    ensures result == if n == 4 && (op@ == "add"@ || op@ == "set-url"@) { RemoteAction::Set }
+        else if n == 3 && op@ == "get-url"@ { RemoteAction::Read }
+        else if n == 5 && op@ == "get-url"@ && x@ == "--push"@ && y@ == "--all"@ { RemoteAction::PushUrls }
+        else { RemoteAction::Invalid },
+{
+    if n == 4 && (op == "add" || op == "set-url") { RemoteAction::Set }
+    else if n == 3 && op == "get-url" { RemoteAction::Read }
+    else if n == 5 && op == "get-url" && x == "--push" && y == "--all" { RemoteAction::PushUrls }
+    else { RemoteAction::Invalid }
+}
+
+pub enum BranchAction { Show, Delete, Rename, Create }
+
+pub fn branch_action(n: usize, op: &str, delete: bool, rename: bool) -> (result: BranchAction)
+    ensures result == if n == 2 && op@ == "--show-current"@ { BranchAction::Show }
+        else if delete { BranchAction::Delete }
+        else if rename { BranchAction::Rename }
+        else { BranchAction::Create },
+{
+    if n == 2 && op == "--show-current" { BranchAction::Show }
+    else if delete { BranchAction::Delete }
+    else if rename { BranchAction::Rename }
+    else { BranchAction::Create }
+}
+
+pub enum CheckoutAction { Orphan, Paths(usize), Switch }
+
+pub fn checkout_action(first: &str, separator: Option<usize>) -> (result: CheckoutAction)
+    ensures result == if first@ == "--orphan"@ { CheckoutAction::Orphan }
+        else { match separator { Some(i) => CheckoutAction::Paths(i), None => CheckoutAction::Switch } },
+{
+    if first == "--orphan" { CheckoutAction::Orphan }
+    else { match separator { Some(i) => CheckoutAction::Paths(i), None => CheckoutAction::Switch } }
+}
+
+pub fn attach_branch(detach: bool, known: bool) -> (attach: bool)
+    ensures attach == (known && !detach),
+{
+    !detach && known
+}
+
+pub fn merge_fast_forward(ancestry: Option<bool>) -> (result: Result<bool, &'static str>)
+    ensures result == match ancestry {
+        None => Ok(false),
+        Some(false) => Err("fixture merge is not fast-forward"),
+        Some(true) => Ok(true),
+    },
+{
+    match ancestry {
+        Some(false) => Err("fixture merge is not fast-forward"),
+        Some(true) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+pub fn visible_ref(each: bool, empty: bool, broken: bool, filter: bool, exact: bool, prefix: bool)
+    -> (visible: bool)
+    ensures visible == if each { !empty && !broken && (!filter || prefix) } else { !filter || exact },
+{
+    if each && (empty || broken) { false }
+    else if !filter { true }
+    else if each { prefix }
+    else { exact }
+}
+
+pub fn list_source(others: bool, is_tracked: bool, standard: bool, ignored: bool, show_ignored: bool)
+    -> (include: bool)
+    ensures include == (!others || (!is_tracked && (!standard || ignored == show_ignored))),
+{
+    !(others && (is_tracked || (standard && ignored != show_ignored)))
+}
+
+pub fn list_path(explicit: bool, matched: bool, excluded: bool) -> (include: bool)
+    ensures include == (!excluded && (!explicit || matched)),
+{
+    if explicit && !matched { false } else { !excluded }
+}
+
+pub fn stage_scope(stdin: bool, dot: bool, update_all: bool) -> (scope: (bool, bool))
+    ensures scope.0 == (!stdin && (dot || update_all)),
+        scope.1 == (update_all || (dot && !stdin)),
+{
+    let all = !stdin && (dot || update_all);
+    (all, all || update_all)
+}
+
+pub fn read_tree_mode(n: usize, op: &str) -> (merge: Option<bool>)
+    ensures merge == if n == 2 { Some(false) }
+        else if n == 5 && op@ == "-m"@ { Some(true) } else { None },
+{
+    if n == 2 { Some(false) } else if n == 5 && op == "-m" { Some(true) } else { None }
+}
+
+pub fn valid_reflog(args: &[&str]) -> (valid: bool)
+    ensures valid == ((args.len() == 3 || (args.len() == 4 && args@[3]@ == "HEAD"@))
+        && argument(args@, 1) == "show"@ && argument(args@, 2) == "--format=%H"@),
+{
+    (args.len() == 3 || (args.len() == 4 && args[3] == "HEAD"))
+        && args[1] == "show" && args[2] == "--format=%H"
+}
+
+pub fn reads_input(arg: &str, batch: bool) -> (read: bool)
+    ensures read == (batch || arg@ == "--pathspec-from-file=-"@ || arg@ == "apply"@),
+{
+    batch || arg == "--pathspec-from-file=-" || arg == "apply"
+}
+
+pub open spec fn option_rule(command: &str, arg: &str, dash: bool) -> bool {
+    if command@ == "add"@ { !dash || arg@ == "-A"@ || arg@ == "--all"@ || arg@ == "-f"@ || arg@ == "--force"@ || arg@ == "--pathspec-from-file=-"@ || arg@ == "--pathspec-file-nul"@ || arg@ == "--"@ }
+    else if command@ == "ls-files"@ { !dash || arg@ == "--stage"@ || arg@ == "-z"@ || arg@ == "--others"@ || arg@ == "--directory"@ || arg@ == "--no-empty-directory"@ || arg@ == "--exclude-standard"@ || arg@ == "--ignored"@ || arg@ == "-v"@ || arg@ == "--cached"@ || arg@ == "--unmerged"@ || arg@ == "--"@ }
+    else if command@ == "status"@ { arg@ == "--porcelain"@ || arg@ == "--porcelain=v1"@ || arg@ == "--untracked-files=normal"@ || arg@ == "--untracked-files=all"@ || arg@ == "--ignore-submodules=none"@ || arg@ == "-z"@ || arg@ == "--short"@ || arg@ == "--ignored"@ }
+    else if command@ == "restore"@ { !dash || arg@ == "--"@ } else { true }
+}
+
+pub fn option_allowed(command: &str, arg: &str, dash: bool) -> (ok: bool)
+    ensures ok == option_rule(command, arg, dash),
+{
+    if command == "add" { !dash || arg == "-A" || arg == "--all" || arg == "-f" || arg == "--force" || arg == "--pathspec-from-file=-" || arg == "--pathspec-file-nul" || arg == "--" }
+    else if command == "ls-files" { !dash || arg == "--stage" || arg == "-z" || arg == "--others" || arg == "--directory" || arg == "--no-empty-directory" || arg == "--exclude-standard" || arg == "--ignored" || arg == "-v" || arg == "--cached" || arg == "--unmerged" || arg == "--" }
+    else if command == "status" { arg == "--porcelain" || arg == "--porcelain=v1" || arg == "--untracked-files=normal" || arg == "--untracked-files=all" || arg == "--ignore-submodules=none" || arg == "-z" || arg == "--short" || arg == "--ignored" }
+    else if command == "restore" { !dash || arg == "--" } else { true }
+}
+
+pub open spec fn is_option(arg: &str) -> bool {
+    arg.spec_bytes().len() > 0 && arg.spec_bytes()[0] == 45
+}
+
+pub fn check_options(command: &str, args: &[&str]) -> (ok: bool)
+    ensures ok == (forall|i: int| 0 <= i < args.len() ==>
+        option_rule(command, #[trigger] args@[i], is_option(args@[i]))),
+{
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(), forall|j: int| 0 <= j < i ==>
+            option_rule(command, #[trigger] args@[j], is_option(args@[j])),
+        decreases args.len() - i,
+    {
+        let arg = args[i];
+        let bytes = arg.as_bytes();
+        if !option_allowed(command, arg, bytes.len() > 0 && bytes[0] == b'-') {
+            assert(!option_rule(command, args@[i as int], is_option(args@[i as int])));
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub enum CommitStep { Flag, Message, MissingMessage, Unsupported }
+
+pub fn commit_step(arg: &str, has_next: bool) -> (step: CommitStep)
+    ensures step == if arg@ == "-q"@ || arg@ == "--quiet"@ || arg@ == "-a"@ || arg@ == "-qa"@ || arg@ == "--allow-empty"@ || arg@ == "--allow-empty-message"@ || arg@ == "--amend"@ || arg@ == "--no-gpg-sign"@ { CommitStep::Flag }
+        else if arg@ == "-m"@ || arg@ == "-qm"@ || arg@ == "-am"@ || arg@ == "-qam"@ || arg@ == "-aqm"@ {
+            if has_next { CommitStep::Message } else { CommitStep::MissingMessage }
+        } else { CommitStep::Unsupported },
+{
+    if arg == "-q" || arg == "--quiet" || arg == "-a" || arg == "-qa" || arg == "--allow-empty" || arg == "--allow-empty-message" || arg == "--amend" || arg == "--no-gpg-sign" { CommitStep::Flag }
+    else if arg == "-m" || arg == "-qm" || arg == "-am" || arg == "-qam" || arg == "-aqm" {
+        if has_next { CommitStep::Message } else { CommitStep::MissingMessage }
+    } else { CommitStep::Unsupported }
+}
+
+pub enum CommitError { MissingMessage, Unsupported }
+
+/// The first bad option terminates parsing. A message consumes exactly one
+/// further argument even when that argument looks like a flag.
+pub open spec fn commit_options(args: Seq<&str>, i: int) -> Result<(), CommitError>
+    decreases args.len() - i,
+{
+    if i >= args.len() { Ok(()) }
+    else {
+        let t = args[i]@;
+        if t == "-m"@ || t == "-qm"@ || t == "-am"@ || t == "-qam"@ || t == "-aqm"@ {
+            if i + 1 == args.len() { Err(CommitError::MissingMessage) }
+            else { commit_options(args, i + 2) }
+        } else if t == "-q"@ || t == "--quiet"@ || t == "-a"@ || t == "-qa"@
+            || t == "--allow-empty"@ || t == "--allow-empty-message"@ || t == "--amend"@ || t == "--no-gpg-sign"@ {
+            commit_options(args, i + 1)
+        } else { Err(CommitError::Unsupported) }
+    }
+}
+
+pub fn check_commit(args: &[&str]) -> (r: Result<(), CommitError>)
+    ensures r == commit_options(args@, 0),
+{
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(), commit_options(args@, 0) == commit_options(args@, i as int),
+        decreases args.len() - i,
+    {
+        match commit_step(args[i], i + 1 < args.len()) {
+            CommitStep::Flag => i += 1,
+            CommitStep::Message => i += 2,
+            CommitStep::MissingMessage => return Err(CommitError::MissingMessage),
+            CommitStep::Unsupported => return Err(CommitError::Unsupported),
+        }
+    }
+    Ok(())
+}
+
+pub fn valid_ref(space: bool, double_dot: bool, trailing_slash: bool, lock_component: bool, slash: bool)
+    -> (ok: bool)
+    ensures ok == (slash && !space && !double_dot && !trailing_slash && !lock_component),
+{
+    slash && !space && !double_dot && !trailing_slash && !lock_component
+}
+
+pub fn valid_depth(depth: Option<usize>) -> (ok: bool)
+    ensures ok == (depth != Some(0usize)),
+{
+    match depth { Some(n) => n > 0, None => true }
+}
+
+pub fn lease_allows(reference: &str, target: &str, current: &str, expected: &str) -> (ok: bool)
+    ensures ok == (reference@ != target@ || current@ == expected@),
+{
+    reference != target || current == expected
+}
+
+pub fn push_effect(empty: bool, delete: bool, plus: bool, force: bool, lease: bool)
+    -> (write: Option<bool>)
+    ensures write == if empty || delete { None } else { Some(plus || force || lease) },
+{
+    if empty || delete { None } else { Some(plus || force || lease) }
+}
+
+pub fn ref_effect(name: &str, branch: &str, delete: bool, compare_ok: bool)
+    -> (effect: Result<Option<bool>, &'static str>)
+    ensures match effect {
+        Err(reason) => !compare_ok && reason@ == "fixture update-ref compare failed"@,
+        Ok(None) => compare_ok && delete,
+        Ok(Some(head)) => compare_ok && !delete && head == (name@ == branch@ || name@ == "HEAD"@),
+    },
+{
+    if !compare_ok { Err("fixture update-ref compare failed") }
+    else if delete { Ok(None) }
+    else { Ok(Some(name == branch || name == "HEAD")) }
+}
+
+/// Reconcile paths including deletions. Both changed differently means
+/// conflict, with the current index entry preserved.
+pub fn merge_entry<T>(ours: T, theirs: T, same: bool, ours_base: bool, theirs_base: bool)
+    -> (selected: (T, bool))
+    ensures selected.0 == if ours_base && !same && !theirs_base { theirs } else { ours },
+        selected.1 == (!same && !ours_base && !theirs_base),
+{
+    if same || theirs_base { (ours, false) }
+    else if ours_base { (theirs, false) }
+    else { (ours, true) }
+}
+
+pub fn apply_change(same_base: bool, already_applied: bool) -> (ok: bool)
+    ensures ok == (same_base || already_applied),
+{
+    same_base || already_applied
+}
+
+pub fn stage_path(all: bool, exact: bool, from_stdin: bool, descendant: bool) -> (selected: bool)
+    ensures selected == (all || exact || (!from_stdin && descendant)),
+{
+    all || exact || (!from_stdin && descendant)
+}
+
+pub fn accept_ignored(force: bool, ignored: bool, is_tracked: bool) -> (accept: bool)
+    ensures accept == (force || !ignored || is_tracked),
+{
+    force || !ignored || is_tracked
+}
+
+pub fn commit_parents<T>(amend: bool, previous: Option<Vec<T>>, head: Option<T>)
+    -> (parents: Result<Vec<T>, &'static str>)
+    ensures match parents {
+        Err(reason) => amend && previous.is_none() && reason@ == "cannot amend an unborn fixture HEAD"@,
+        Ok(ids) => if amend { previous == Some(ids) } else {
+            match head { None => ids.len() == 0, Some(oid) => ids@ == seq![oid] }
+        },
+    },
+{
+    if amend {
+        match previous { Some(ids) => Ok(ids), None => Err("cannot amend an unborn fixture HEAD") }
+    } else {
+        let mut ids = Vec::new();
+        if let Some(oid) = head { ids.push(oid); }
+        Ok(ids)
+    }
+}
+
+/// Repository operations after the initial version, init and clone cases.
+/// Specialized requests take precedence over the general diff and worktree handlers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Add, Commit, CommitTree, RevParse, Show, LsTree, CatFile, LsFiles,
+    ConfigFormat, ConfigAdd, ConfigSet, ConfigGet, DiffNames, UpdateIndex, UpdateRef, Restore,
+    Reset, Checkout, Status, AddWorktree, Tag, Apply, Symbolic, Branch,
+    ShowRefs, Remote, LsRemote, Transfer, IsAncestor, Independent, RevList, Merge,
+    WriteTree, ReadTree, Move, Remove, Replace, Diff, Reflog, Worktree,
+    Unsupported,
+}
+
+pub open spec fn requested_operation(command: Seq<char>, n: usize, x: Seq<char>, y: Seq<char>,
+    z: Seq<char>, w: Seq<char>, dash: bool, options: bool) -> Operation {
+    use Operation::*;
+    if command == "add"@ { Add }
+        else if command == "commit"@ { Commit }
+        else if command == "commit-tree"@ { CommitTree }
+        else if command == "rev-parse"@ { RevParse }
+        else if command == "show"@ && n == 2 { Show }
+        else if command == "ls-tree"@ { LsTree }
+        else if command == "cat-file"@ { CatFile }
+        else if command == "ls-files"@ { LsFiles }
+        else if command == "config"@ && n == 4 && x == "--local"@ && y == "--get"@ && z == "core.repositoryformatversion"@ { ConfigFormat }
+        else if command == "config"@ && n == 4 && x == "--add"@ { ConfigAdd }
+        else if command == "config"@ && n == 3 && !dash { ConfigSet }
+        else if command == "config"@ && n == 3 && x == "--get"@ { ConfigGet }
+        else if command == "diff"@ && n == 4 && x == "--name-only"@ && z == "--"@ { DiffNames }
+        else if command == "update-index"@ { UpdateIndex }
+        else if command == "update-ref"@ { UpdateRef }
+        else if command == "restore"@ && n > 1 && options { Restore }
+        else if command == "reset"@ && n == 3 && (x == "--mixed"@ || x == "--hard"@ || x == "--soft"@) { Reset }
+        else if command == "checkout"@ || command == "switch"@ { Checkout }
+        else if command == "status"@ && options { Status }
+        else if command == "worktree"@ && n > 1 && x == "add"@ { AddWorktree }
+        else if command == "tag"@ && n == 6 && x == "-a"@ && z == "-m"@ { Tag }
+        else if command == "apply"@ && n == 5 && x == "--3way"@ && y == "--index"@ && z == "--binary"@ && w == "-"@ { Apply }
+        else if command == "symbolic-ref"@ { Symbolic }
+        else if command == "branch"@ { Branch }
+        else if command == "show-ref"@ || command == "for-each-ref"@ { ShowRefs }
+        else if command == "remote"@ { Remote }
+        else if command == "ls-remote"@ { LsRemote }
+        else if command == "push"@ || command == "fetch"@ { Transfer }
+        else if command == "merge-base"@ && n == 4 && x == "--is-ancestor"@ { IsAncestor }
+        else if command == "merge-base"@ && n >= 3 && x == "--independent"@ { Independent }
+        else if command == "rev-list"@ { RevList }
+        else if command == "merge"@ { Merge }
+        else if command == "write-tree"@ && n == 1 { WriteTree }
+        else if command == "read-tree"@ { ReadTree }
+        else if command == "mv"@ && n == 3 { Move }
+        else if command == "rm"@ && n == 2 { Remove }
+        else if command == "replace"@ && n == 3 { Replace }
+        else if command == "diff"@ { Diff }
+        else if command == "reflog"@ { Reflog }
+        else if command == "worktree"@ { Worktree }
+        else { Unsupported }
+}
+
+pub open spec fn argument(a: Seq<&str>, i: int) -> Seq<char> {
+    if 0 <= i < a.len() { a[i]@ } else { ""@ }
+}
+
+fn at<'a>(a: &[&'a str], i: usize) -> (value: &'a str)
+    ensures value@ == argument(a@, i as int),
+        i < a.len() ==> value == a@[i as int],
+        i >= a.len() ==> value == "",
+{
+    if i < a.len() { a[i] } else { "" }
+}
+
+pub open spec fn valid_options(a: Seq<&str>) -> bool {
+    if a.len() > 0 && (a[0]@ == "restore"@ || a[0]@ == "status"@) {
+        forall|j: int| 1 <= j < a.len() ==> option_rule(a[0], #[trigger] a[j], is_option(a[j]))
+    } else { true }
+}
+
+pub fn operation(args: &[&str]) -> (selected: Operation)
+    ensures selected == requested_operation(argument(args@, 0), args.len(), argument(args@, 1),
+        argument(args@, 2), argument(args@, 3), argument(args@, 4), is_option(if args.len() > 1 { args@[1] } else { "" }),
+        valid_options(args@)),
+{
+    let command = at(args, 0);
+    let options = if args.len() > 0 && (command == "restore" || command == "status") {
+        let tail = vstd::slice::slice_subrange(args, 1, args.len());
+        let valid = check_options(command, tail);
+        proof {
+            if valid {
+                assert forall|j: int| 1 <= j < args.len() implies
+                    option_rule(args@[0], #[trigger] args@[j], is_option(args@[j])) by {
+                    assert(tail@[j-1] == args@[j]);
+                }
+            } else {
+                let j = choose|i: int| 0 <= i < tail.len()
+                    && !option_rule(command, #[trigger] tail@[i], is_option(tail@[i]));
+                assert(tail@[j] == args@[j+1]);
+            }
+        }
+        valid
+    } else { true };
+    assert(options == valid_options(args@));
+    select_operation(command, args.len(), at(args, 1), at(args, 2), at(args, 3), at(args, 4), options)
+}
+
+fn select_operation(command: &str, n: usize, x: &str, y: &str, z: &str, w: &str,
+    options: bool) -> (selected: Operation)
+    ensures selected == requested_operation(command@, n, x@, y@, z@, w@, is_option(x), options),
+{
+    use Operation::*;
+    let bytes = x.as_bytes();
+    let dash = bytes.len() > 0 && bytes[0] == b'-';
+    if command == "add" { Add }
+        else if command == "commit" { Commit }
+        else if command == "commit-tree" { CommitTree }
+        else if command == "rev-parse" { RevParse }
+        else if command == "show" && n == 2 { Show }
+        else if command == "ls-tree" { LsTree }
+        else if command == "cat-file" { CatFile }
+        else if command == "ls-files" { LsFiles }
+        else if command == "config" && n == 4 && x == "--local" && y == "--get" && z == "core.repositoryformatversion" { ConfigFormat }
+        else if command == "config" && n == 4 && x == "--add" { ConfigAdd }
+        else if command == "config" && n == 3 && !dash { ConfigSet }
+        else if command == "config" && n == 3 && x == "--get" { ConfigGet }
+        else if command == "diff" && n == 4 && x == "--name-only" && z == "--" { DiffNames }
+        else if command == "update-index" { UpdateIndex }
+        else if command == "update-ref" { UpdateRef }
+        else if command == "restore" && n > 1 && options { Restore }
+        else if command == "reset" && n == 3 && (x == "--mixed" || x == "--hard" || x == "--soft") { Reset }
+        else if command == "checkout" || command == "switch" { Checkout }
+        else if command == "status" && options { Status }
+        else if command == "worktree" && n > 1 && x == "add" { AddWorktree }
+        else if command == "tag" && n == 6 && x == "-a" && z == "-m" { Tag }
+        else if command == "apply" && n == 5 && x == "--3way" && y == "--index" && z == "--binary" && w == "-" { Apply }
+        else if command == "symbolic-ref" { Symbolic }
+        else if command == "branch" { Branch }
+        else if command == "show-ref" || command == "for-each-ref" { ShowRefs }
+        else if command == "remote" { Remote }
+        else if command == "ls-remote" { LsRemote }
+        else if command == "push" || command == "fetch" { Transfer }
+        else if command == "merge-base" && n == 4 && x == "--is-ancestor" { IsAncestor }
+        else if command == "merge-base" && n >= 3 && x == "--independent" { Independent }
+        else if command == "rev-list" { RevList }
+        else if command == "merge" { Merge }
+        else if command == "write-tree" && n == 1 { WriteTree }
+        else if command == "read-tree" { ReadTree }
+        else if command == "mv" && n == 3 { Move }
+        else if command == "rm" && n == 2 { Remove }
+        else if command == "replace" && n == 3 { Replace }
+        else if command == "diff" { Diff }
+        else if command == "reflog" { Reflog }
+        else if command == "worktree" { Worktree }
+        else { Unsupported }
+}
+
+pub enum WorktreeAction { List, Add, Lock(bool), Remove, Prune, Repair, Move, Unknown }
+
+pub fn worktree_action(name: &str) -> (action: WorktreeAction)
+    ensures action == if name@ == "list"@ { WorktreeAction::List }
+        else if name@ == "add"@ { WorktreeAction::Add }
+        else if name@ == "lock"@ { WorktreeAction::Lock(true) }
+        else if name@ == "unlock"@ { WorktreeAction::Lock(false) }
+        else if name@ == "remove"@ { WorktreeAction::Remove }
+        else if name@ == "prune"@ { WorktreeAction::Prune }
+        else if name@ == "repair"@ { WorktreeAction::Repair }
+        else if name@ == "move"@ { WorktreeAction::Move }
+        else { WorktreeAction::Unknown },
+{
+    use WorktreeAction::*;
+    if name == "list" { List }
+    else if name == "add" { Add }
+    else if name == "lock" { Lock(true) }
+    else if name == "unlock" { Lock(false) }
+    else if name == "remove" { Remove }
+    else if name == "prune" { Prune }
+    else if name == "repair" { Repair }
+    else if name == "move" { Move }
+    else { Unknown }
+}
+
+pub fn linked_branch<'a>(new: Option<&'a str>, detached: bool, revision: &'a str)
+    -> (name: Option<&'a str>)
+    ensures name == if new.is_some() { new } else if detached { None } else { Some(revision) },
+{
+    match new { Some(v) => Some(v), None => if detached { None } else { Some(revision) } }
+}
+
+pub fn file_mode(link: bool, executable: bool) -> (mode: &'static str)
+    ensures mode@ == if link { "120000"@ } else if executable { "100755"@ } else { "100644"@ },
+{
+    if link { "120000" } else if executable { "100755" } else { "100644" }
+}
+
+pub fn traversal_entry(git: bool, root: bool, state: bool) -> (include: bool)
+    ensures include == (!git && !(root && state)),
+{
+    !git && (!root || !state)
+}
+
+pub fn object_format(width: usize) -> (format: &'static str)
+    ensures format@ == if width == 64 { "sha256"@ } else { "sha1"@ },
+{
+    if width == 64 { "sha256" } else { "sha1" }
+}
+
+pub fn materialization(mode: &str) -> (permissions: Option<u32>)
+    ensures permissions == if mode@ == "120000"@ { None }
+        else if mode@ == "100755"@ { Some(493u32) } else { Some(420u32) },
+{
+    if mode == "120000" { None } else if mode == "100755" { Some(0o755) } else { Some(0o644) }
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
+struct Entry {
+    mode: String,
+    oid: String,
+}
+impl Entry {
+    fn fields(&self) -> (pair: (&str, &str))
+        ensures pair.0@ == self.mode@, pair.1@ == self.oid@,
+    {
+        (self.mode.as_str(), self.oid.as_str())
+    }
+}
+
+pub fn reset_effect(mode: &str) -> (state: (bool, bool))
+    ensures state.0 == (mode@ == "--hard"@),
+        state.1 == (mode@ != "--hard"@ && mode@ != "--soft"@),
+{
+    let hard = mode == "--hard";
+    (hard, !hard && mode != "--soft")
+}
+
+pub enum ObjectKind { Commit, Tag, Tree, Blob }
+
+pub fn object_kind(commit: bool, tag: bool, tree: bool) -> (kind: ObjectKind)
+    ensures kind == if commit { ObjectKind::Commit } else if tag { ObjectKind::Tag }
+        else if tree { ObjectKind::Tree } else { ObjectKind::Blob },
+{
+    if commit { ObjectKind::Commit } else if tag { ObjectKind::Tag }
+    else if tree { ObjectKind::Tree } else { ObjectKind::Blob }
+}
+
+pub fn ref_name<'a, B, R>(name: &'a str, head: &'a str, direct: Option<&'a str>, branch: B, remote: R)
+    -> (value: &'a str)
+where B: FnOnce() -> Option<&'a str>, R: FnOnce() -> Option<&'a str>,
+    requires branch.requires(()), remote.requires(()),
+    ensures if name@ == "HEAD"@ { value == head }
+        else if direct.is_some() { direct == Some(value) }
+        else {
+            exists|local: Option<&str>| #[trigger] branch.ensures((), local) && match local {
+                Some(id) => value == id,
+                None => exists|other: Option<&str>| #[trigger] remote.ensures((), other)
+                    && value == match other { Some(id) => id, None => name },
+            }
+        },
+{
+    if name == "HEAD" { return head; }
+    if let Some(id) = direct { return id; }
+    if let Some(id) = branch() { return id; }
+    match remote() { Some(id) => id, None => name }
+}
+
+pub fn tree_query<'a>(args: &[&'a str]) -> (reply: Option<(&'a str, Option<&'a str>)>)
+    ensures reply == if args.len() == 4 && args@[1]@ == "-rz"@ && args@[2]@ == "--full-tree"@ {
+            Some((args@[3], None))
+        } else if args.len() == 5 && (args@[1]@ == "-z"@ || args@[1]@ == "-rz"@) && args@[3]@ == "--"@ {
+            Some((args@[2], Some(args@[4])))
+        } else { None },
+{
+    if args.len() == 4 && args[1] == "-rz" && args[2] == "--full-tree" {
+        Some((args[3], None))
+    } else if args.len() == 5 && (args[1] == "-z" || args[1] == "-rz") && args[3] == "--" {
+        Some((args[2], Some(args[4])))
+    } else { None }
 }
 
 pub const SLASH: u8 = 47;
@@ -259,6 +986,148 @@ pub fn depth_step(depth: Option<usize>, level: usize, has_parents: bool)
         None => false,
     };
     (has_parents && !at_depth, has_parents && at_depth)
+}
+
+pub open spec fn parents_closed(graph: Map<Seq<char>, Seq<Seq<char>>>, ids: Set<Seq<char>>) -> bool {
+    forall|k: Seq<char>, i: int| graph.contains_key(k) && ids.contains(k)
+        && 0 <= i < graph[k].len() ==> ids.contains(#[trigger] graph[k][i])
+}
+
+/// Every closed set containing the tip contains exactly its ancestors or more.
+pub open spec fn reached(graph: Map<Seq<char>, Seq<Seq<char>>>, tip: Seq<char>, id: Seq<char>) -> bool {
+    forall|ids: Set<Seq<char>>| ids.contains(tip) && parents_closed(graph, ids) ==> ids.contains(id)
+}
+
+pub proof fn parent_reached(graph: Map<Seq<char>, Seq<Seq<char>>>, tip: Seq<char>, id: Seq<char>, i: int)
+    requires reached(graph, tip, id), graph.contains_key(id), 0 <= i < graph[id].len(),
+    ensures reached(graph, tip, graph[id][i]),
+{
+    assert forall|ids: Set<Seq<char>>| ids.contains(tip) && parents_closed(graph, ids)
+        implies ids.contains(graph[id][i]) by { assert(ids.contains(id)); }
+}
+
+/// Search and shallow fetch share the same visited set. Only a fresh
+/// registered commit can expand the stack, even for cyclic fixture data.
+pub fn walk_history(parents: &BTreeMap<String, Vec<String>>, tip: &str, depth: Option<usize>, target: Option<&str>)
+    -> (r: (BTreeSet<String>, BTreeSet<String>, bool))
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_map_inv(parents),
+    ensures
+        r.0.deep_view().contains(tip@),
+        r.1.deep_view().subset_of(r.0.deep_view()),
+        depth.is_none() ==> r.1.deep_view().is_empty(),
+        forall|k: Seq<char>| #[trigger] r.0.deep_view().contains(k)
+            ==> reached(parents.deep_view(), tip@, k),
+        r.2 == (target matches Some(id) && r.0.deep_view().contains(id@)),
+        !r.2 && depth.is_none() ==> parents_closed(parents.deep_view(), r.0.deep_view()),
+{
+    #[cfg(verus_keep_ghost)]
+    use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(*parents);
+    }
+    let ghost graph = parents.deep_view();
+    let mut retained = BTreeSet::<String>::new();
+    let mut boundary = BTreeSet::<String>::new();
+    let mut pending = Vec::<(String, usize)>::new();
+    pending.push((tip.to_string(), 1));
+    assert(retained.deep_view() =~= Set::<Seq<char>>::empty());
+    assert(boundary.deep_view() =~= Set::<Seq<char>>::empty());
+    while pending.len() > 0
+        invariant
+            vstd::laws_cmp::obeys_cmp::<String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            btree_map_inv(parents), btree_set_inv(&retained), btree_set_inv(&boundary),
+            graph == parents.deep_view(),
+            retained.deep_view().contains(tip@) || (pending.len() == 1 && pending@[0].0@ == tip@),
+            boundary.deep_view().subset_of(retained.deep_view()),
+            depth.is_none() ==> boundary.deep_view().is_empty(),
+            target matches Some(id) ==> !retained.deep_view().contains(id@),
+            forall|k: Seq<char>| #[trigger] retained.deep_view().contains(k) ==> reached(graph, tip@, k),
+            forall|i: int| 0 <= i < pending.len() ==> reached(graph, tip@, (#[trigger] pending@[i]).0@),
+            depth.is_none() ==> frontier(graph, retained.deep_view(), pending@),
+        decreases graph.dom().difference(retained.deep_view()).len(), pending.len(),
+    {
+        let ghost start = pending@;
+        let ghost before = retained.deep_view();
+        let (oid, level) = pending.pop().unwrap();
+        assert(start =~= pending@.push((oid,level)));
+        let fresh = retained.insert(oid.clone());
+        assert(retained.deep_view() == before.insert(oid@));
+        assert(reached(graph, tip@, oid@));
+        if let Some(goal) = target {
+            if oid.as_str() == goal { return (retained, boundary, true); }
+        }
+        if !fresh {
+            assert(before =~= retained.deep_view());
+            proof { advance_frontier(graph, before, start, pending@, oid@, depth); }
+            continue;
+        }
+        let Some(physical) = parents.get(&oid) else {
+            assert(!graph.contains_key(oid@));
+            assert(graph.dom().difference(retained.deep_view()) =~= graph.dom().difference(before));
+            proof { advance_frontier(graph, before, start, pending@, oid@, depth); }
+            continue;
+        };
+        assert(graph.contains_key(oid@));
+        assert(physical.deep_view() == graph[oid@]);
+        let (follow, mark) = depth_step(depth, level, !physical.is_empty());
+        if mark { boundary.insert(oid.clone()); }
+        let ghost prefix = pending@;
+        let mut i = 0usize;
+        let n = if follow { physical.len() } else { 0 };
+        while i < n
+            invariant i <= n <= physical.len(), graph.contains_key(oid@), graph[oid@] == physical.deep_view(),
+                reached(graph, tip@, oid@), pending@.len() == prefix.len() + i,
+                pending@.take(prefix.len() as int) == prefix,
+                forall|j: int| 0 <= j < i ==> (#[trigger] pending@[prefix.len() + j]).0@ == graph[oid@][j],
+                forall|j: int| 0 <= j < pending.len() ==> reached(graph, tip@, (#[trigger] pending@[j]).0@),
+            decreases n - i,
+        {
+            proof { parent_reached(graph, tip@, oid@, i as int); }
+            assert(physical@[i as int]@ == graph[oid@][i as int]);
+            pending.push((physical[i].clone(), if level < usize::MAX { level + 1 } else { level }));
+            assert(pending@.take(prefix.len() as int) =~= prefix);
+            i += 1;
+        }
+        proof {
+            advance_frontier(graph, before, start, pending@, oid@, depth);
+            assert(graph.dom().difference(retained.deep_view()) =~= graph.dom().difference(before).remove(oid@));
+        }
+    }
+    let ghost ids = retained.deep_view();
+    if target.is_none() && depth.is_none() { assert(parents_closed(graph, ids)); }
+    (retained, boundary, false)
+}
+
+pub open spec fn frontier(graph: Map<Seq<char>, Seq<Seq<char>>>, seen: Set<Seq<char>>, pending: Seq<(String,usize)>) -> bool {
+    forall|k: Seq<char>, i: int| graph.contains_key(k) && seen.contains(k) && 0 <= i < graph[k].len() ==>
+        seen.contains(#[trigger] graph[k][i]) || exists|j: int| 0 <= j < pending.len() && pending[j].0@ == graph[k][i]
+}
+
+pub proof fn advance_frontier(graph: Map<Seq<char>, Seq<Seq<char>>>, seen: Set<Seq<char>>,
+    old_stack: Seq<(String,usize)>, stack: Seq<(String,usize)>, id: Seq<char>, depth: Option<usize>)
+    requires
+        depth.is_none() ==> frontier(graph, seen, old_stack),
+        old_stack.len() > 0, old_stack.last().0@ == id,
+        stack.len() >= old_stack.len() - 1,
+        forall|i: int| 0 <= i < old_stack.len() - 1 ==> #[trigger] stack[i] == old_stack[i],
+        !seen.contains(id) && graph.contains_key(id) && depth.is_none() ==> (
+            stack.len() == old_stack.len() - 1 + graph[id].len()
+            && forall|i:int| 0 <= i < graph[id].len() ==> (#[trigger] stack[old_stack.len()-1+i]).0@ == graph[id][i]),
+    ensures depth.is_none() ==> frontier(graph, seen.insert(id), stack),
+{
+    if depth.is_some() { return; }
+    assert forall|k: Seq<char>, i:int| graph.contains_key(k) && seen.insert(id).contains(k) && 0 <= i < graph[k].len()
+        implies seen.insert(id).contains(#[trigger] graph[k][i]) || exists|j:int| 0 <= j < stack.len() && stack[j].0@ == graph[k][i] by {
+        if !seen.contains(k) {
+            assert(stack[old_stack.len()-1+i].0@ == graph[k][i]);
+        } else if !seen.insert(id).contains(graph[k][i]) {
+            let j = choose|j: int| 0 <= j < old_stack.len() && old_stack[j].0@ == graph[k][i];
+            assert(j < old_stack.len() - 1);
+            assert(stack[j] == old_stack[j]);
+        }
+    }
 }
 
 /// A shallow commit still carries its physical parents, but rev-list neither
@@ -621,10 +1490,9 @@ pub fn ignored_text(text: &[u8], path: &[u8]) -> (matched: bool)
 }
 
 #[cfg(not(any(verus_keep_ghost, test)))]
-#[path = "."]
 mod runtime {
     use super::{
-        CatFileOutput, cat_file_output, depth_step, fetch_object_destination, fetch_shallow_effect,
+        CatFileOutput, cat_file_output, fetch_object_destination, fetch_shallow_effect,
         revision_parents,
     };
     use serde::{Deserialize, Serialize};
@@ -637,16 +1505,7 @@ mod runtime {
         path::{Path, PathBuf},
     };
 
-    #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-    struct Entry {
-        mode: String,
-        oid: String,
-    }
-    impl Entry {
-        fn fields(&self) -> (&str, &str) {
-            (&self.mode, &self.oid)
-        }
-    }
+    use super::Entry;
     type Tree = BTreeMap<String, Entry>;
     #[derive(Default, Deserialize, Serialize)]
     #[serde(default)]
@@ -670,9 +1529,11 @@ mod runtime {
         config: BTreeMap<String, String>,
     }
 
+    // verus-boundary cd14a54ebe9e5fdd8fbdaecaccfc27d55e211571f6969e47a7e6a67ce920c13c Git object framing and digest bytes depend on the native digest libraries and object_format.
     fn hash(kind: &str, bytes: &[u8], width: usize) -> String {
         let mut framed = format!("{kind} {}\0", bytes.len()).into_bytes();
         framed.extend_from_slice(bytes);
+        // verus-boundary 719c5915d235f79a016c0663823b45f4a3d65d30abaa18c440d0d5009f8efe19 The digest adapter relies on Rust hexadecimal formatting for each byte.
         fn lowercase_hex(bytes: &[u8]) -> String {
             use std::fmt::Write;
             let mut text = String::with_capacity(bytes.len() * 2);
@@ -681,23 +1542,25 @@ mod runtime {
             }
             text
         }
-        if width == 64 {
+        if super::object_format(width) == "sha256" {
             lowercase_hex(&sha2::Sha256::digest(&framed))
         } else {
             lowercase_hex(&Sha1::digest(&framed))
         }
     }
+    // verus-boundary 153712c3a450f5fc5315085226a341cfe512d5df6399e688633294812cb5bbdf Host path display and OS error text are supplied by std::io.
     fn traversal_error(path: &Path, error: io::Error) -> io::Error {
         io::Error::new(
             error.kind(),
             format!("Git fixture traversal {}: {error}", path.display()),
         )
     }
+    // verus-boundary 9f47c9abfb77ec26a991c449ce8929891a62385974ddfe768dcbea23c76525f6 Filesystem enumeration and symlink metadata supply traversal_entry and ignored_text.
     fn walk(root: &Path, path: &Path, out: &mut Vec<String>, skip_ignored: bool) -> io::Result<()> {
         for entry in fs::read_dir(path).map_err(|error| traversal_error(path, error))? {
             let entry = entry.map_err(|error| traversal_error(path, error))?;
-            if entry.file_name() == ".git" || (path == root && entry.file_name() == "fixture.json")
-            {
+            let name = entry.file_name();
+            if !super::traversal_entry(name == ".git", path == root, name == "fixture.json") {
                 continue;
             }
             let physical = entry.path();
@@ -715,29 +1578,23 @@ mod runtime {
         }
         Ok(())
     }
+    // verus-boundary 64a8056223db918efa5c4a7695730f888147a66d678ea6a15a616ed1c71733b2 Read both repository ignore files for the verified ignored_text matcher.
     fn ignored(root: &Path, path: &str) -> bool {
         let rules = fs::read_to_string(root.join(".gitignore")).unwrap_or_default()
             + "\n"
             + &fs::read_to_string(common(root).join("info/exclude")).unwrap_or_default();
         super::ignored_text(rules.as_bytes(), path.as_bytes())
     }
+    // verus-boundary 707b3f21925a652579fc642f489bf0debe8d30c92728977a0e612981b9edccd3 Read link targets or file bytes and Unix permissions for file_mode and blob hashing.
     fn entry(root: &Path, path: &str, width: usize) -> io::Result<(Entry, Vec<u8>)> {
         let physical = root.join(path);
         let metadata = fs::symlink_metadata(&physical)?;
-        let (mode, bytes) = if metadata.file_type().is_symlink() {
-            (
-                "120000",
-                fs::read_link(physical)?.as_os_str().as_bytes().to_vec(),
-            )
+        let link = metadata.file_type().is_symlink();
+        let mode = super::file_mode(link, metadata.permissions().mode() & 0o111 != 0);
+        let bytes = if link {
+            fs::read_link(physical)?.as_os_str().as_bytes().to_vec()
         } else {
-            (
-                if metadata.permissions().mode() & 0o111 != 0 {
-                    "100755"
-                } else {
-                    "100644"
-                },
-                fs::read(physical)?,
-            )
+            fs::read(physical)?
         };
         Ok((
             Entry {
@@ -747,6 +1604,7 @@ mod runtime {
             bytes,
         ))
     }
+    // verus-boundary dc09ee69471c72a07ca93d077b1d0badf84d98aac0b1a7f33bae654cbc608fcd Native directory iteration and file copies populate a clone.
     fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
         fs::create_dir_all(target)?;
         for item in fs::read_dir(source)? {
@@ -760,6 +1618,7 @@ mod runtime {
         }
         Ok(())
     }
+    // verus-boundary 224eae0bc486c4dd80762ff79853cd9b2f589bcc68cc686312104d10c09852c7 Resolve on-disk gitfiles and relative paths through the host filesystem.
     fn metadata(root: &Path) -> PathBuf {
         let path = root.join(".git");
         if path.is_file() {
@@ -780,6 +1639,7 @@ mod runtime {
             root.to_path_buf()
         }
     }
+    // verus-boundary 256f34cd527654daaa414eff7337428552f1f841c8d4078e01d828ef76510c70 Resolve the linked checkout commondir record through the host filesystem.
     fn common(root: &Path) -> PathBuf {
         let dir = metadata(root);
         if let Ok(path) = fs::read_to_string(dir.join("commondir")) {
@@ -788,15 +1648,18 @@ mod runtime {
             dir
         }
     }
+    // verus-boundary 248b59ed95fe9b43c943e4692bbfce5e676f797904694b804e3b44e8576f3f36 Read GIT_INDEX_FILE as a native path with a repository fallback.
     fn index_path(root: &Path) -> PathBuf {
         std::env::var_os("GIT_INDEX_FILE")
             .map(PathBuf::from)
             .map(|p| if p.is_absolute() { p } else { root.join(p) })
             .unwrap_or_else(|| metadata(root).join("index"))
     }
+    // verus-boundary a08949f8b49b10d8ccfd4daa43d561001419d3e2d4f2740ca001abf36a1c0e91 Read the fixture and its index through load_index.
     fn load(root: &Path) -> Result<Repository, String> {
         load_index(root, true)
     }
+    // verus-boundary 7c954db8110ed48f79934259f843ef789459bbd018135805f8b2ddca505161a9 Decode serde records and reconcile native HEAD, symbolic refs and index files.
     fn load_index(root: &Path, with_index: bool) -> Result<Repository, String> {
         let dir = metadata(root);
         let mut repo: Repository = serde_json::from_slice(
@@ -837,6 +1700,7 @@ mod runtime {
         }
         Ok(repo)
     }
+    // verus-boundary f8c3f3fc2ccc413f0d8c7c377ce9001c2e1f03de600c9ea7bbb942ff59705597 Parse native revision suffixes and look up serialized repository parents and refs for parent_slot and ref_name.
     fn resolve(repo: &Repository, name: &str) -> String {
         let name = name.trim_end_matches("^{commit}");
         if let Some((base, count)) = name.rsplit_once('~') {
@@ -861,49 +1725,31 @@ mod runtime {
                     .unwrap_or_default();
             }
         }
-        if name == "HEAD" {
-            repo.head.clone()
-        } else if let Some(oid) = repo
-            .refs
-            .get(name)
-            .or_else(|| repo.refs.get(&format!("refs/heads/{name}")))
-            .or_else(|| repo.refs.get(&format!("refs/remotes/{name}")))
-        {
-            oid.clone()
-        } else {
-            name.into()
-        }
+        super::ref_name(
+            name,
+            &repo.head,
+            repo.refs.get(name).map(String::as_str),
+            || {
+                repo.refs
+                    .get(&format!("refs/heads/{name}"))
+                    .map(String::as_str)
+            },
+            || {
+                repo.refs
+                    .get(&format!("refs/remotes/{name}"))
+                    .map(String::as_str)
+            },
+        )
+        .to_owned()
     }
+    // verus-boundary 0b46c1845449855d27839367b7af32e8b5c03180824abfb68dcf50c7971ca741 Borrow a deserialized snapshot by resolved revision and report missing records.
     fn tree<'a>(repo: &'a Repository, name: &str) -> Result<&'a Tree, String> {
         repo.commits
             .get(&resolve(repo, name))
             .ok_or_else(|| format!("missing fixture commit {name}"))
     }
 
-    fn history_at_depth(
-        parents: &BTreeMap<String, Vec<String>>,
-        tip: &str,
-        depth: Option<usize>,
-    ) -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut retained = BTreeSet::new();
-        let mut boundary = BTreeSet::new();
-        let mut pending = vec![(tip.to_owned(), 1)];
-        while let Some((oid, level)) = pending.pop() {
-            if !retained.insert(oid.clone()) {
-                continue;
-            }
-            let physical = parents.get(&oid).map(Vec::as_slice).unwrap_or_default();
-            let (follow, mark_boundary) = depth_step(depth, level, !physical.is_empty());
-            if follow {
-                pending.extend(physical.iter().cloned().map(|parent| (parent, level + 1)));
-            }
-            if mark_boundary {
-                boundary.insert(oid);
-            }
-        }
-        (retained, boundary)
-    }
-
+    // verus-boundary a8da3e27e6ef39cc63855c22726029a8175c6d310c3b28ea76c8bc440b02fa80 Read fixture object records for object_kind and commit_object_oid, including index paths.
     fn object(
         repo: &Repository,
         query: &str,
@@ -917,26 +1763,32 @@ mod runtime {
             })
             .get(path)
             .ok_or("missing fixture path")?;
-            Ok((e.oid.clone(), "blob"))
-        } else if repo.commits.contains_key(&resolve(repo, query)) {
-            let oid = resolve(repo, query);
-            let replacement = if apply_replace {
-                repo.refs
-                    .get(&format!("refs/replace/{oid}"))
-                    .map(String::as_str)
-            } else {
-                None
-            };
-            let selected = super::commit_object_oid(&oid, replacement, apply_replace);
-            Ok((selected.to_owned(), "commit"))
-        } else if repo.tags.contains_key(&resolve(repo, query)) {
-            Ok((resolve(repo, query), "tag"))
-        } else if repo.trees.contains_key(query) {
-            Ok((query.into(), "tree"))
-        } else {
-            Ok((query.into(), "blob"))
+            return Ok((e.oid.clone(), "blob"));
+        }
+        use super::ObjectKind;
+        let oid = resolve(repo, query);
+        match super::object_kind(
+            repo.commits.contains_key(&oid),
+            repo.tags.contains_key(&oid),
+            repo.trees.contains_key(query),
+        ) {
+            ObjectKind::Commit => {
+                let replacement = if apply_replace {
+                    repo.refs
+                        .get(&format!("refs/replace/{oid}"))
+                        .map(String::as_str)
+                } else {
+                    None
+                };
+                let selected = super::commit_object_oid(&oid, replacement, apply_replace);
+                Ok((selected.to_owned(), "commit"))
+            }
+            ObjectKind::Tag => Ok((oid, "tag")),
+            ObjectKind::Tree => Ok((query.into(), "tree")),
+            ObjectKind::Blob => Ok((query.into(), "blob")),
         }
     }
+    // verus-boundary 1e046fe7aec9bdbc55e810fdce716035e167bdccf432c4897c2a81a75d984bb8 Persist serde records, refs, HEAD, save_index and append_reflog effects on disk.
     fn save(root: &Path, repo: &Repository) -> Result<(), String> {
         let dir = metadata(root);
         let common = common(root);
@@ -998,6 +1850,7 @@ mod runtime {
         }
         Ok(())
     }
+    // verus-boundary ae64d6ed9576bdcd3c93d6f899619f0591d57f15bc1915118d6997499580cd3e Create native symlinks and files using materialization permissions and object bytes.
     fn materialize(root: &Path, path: &str, e: &Entry) -> Result<(), String> {
         let physical = root.join(path);
         fs::create_dir_all(physical.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -1006,19 +1859,18 @@ mod runtime {
         if fs::symlink_metadata(&physical).is_ok() {
             fs::remove_file(&physical).map_err(|e| e.to_string())?;
         }
-        if e.mode == "120000" {
-            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), physical)
-                .map_err(|e| e.to_string())?;
-        } else {
-            fs::write(&physical, bytes).map_err(|e| e.to_string())?;
-            fs::set_permissions(
-                physical,
-                fs::Permissions::from_mode(if e.mode == "100755" { 0o755 } else { 0o644 }),
-            )
-            .map_err(|e| e.to_string())?;
+        match super::materialization(&e.mode) {
+            None => std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), physical)
+                .map_err(|e| e.to_string())?,
+            Some(permissions) => {
+                fs::write(&physical, bytes).map_err(|e| e.to_string())?;
+                fs::set_permissions(physical, fs::Permissions::from_mode(permissions))
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
+    // verus-boundary 8bc498441aa4ce3792936e757ccf2e0a44666eb8678c04f96980af003b4d5f0f Synchronize the working directory and index with a deserialized tree.
     fn checkout(root: &Path, repo: &mut Repository, revision: &str) -> Result<(), String> {
         let snapshot = tree(repo, revision)?.clone();
         for path in repo.index.keys() {
@@ -1033,6 +1885,7 @@ mod runtime {
         repo.index = snapshot;
         save(root, repo)
     }
+    // verus-boundary 95c5267116e65b5752dcdcfeccf58be1176acc8f5a86ef4022757430bf22f186 Serialize tree and parent headers, store the object and update repository tables.
     fn commit(
         root: &Path,
         repo: &mut Repository,
@@ -1055,6 +1908,7 @@ mod runtime {
         repo.parents.insert(oid.clone(), parents);
         Ok(oid)
     }
+    // verus-boundary 819287570c532e2f066b516556a5a6acb0c8aee1cc9647624ba8ed16fe7e2f4b Copy remote object files and deserialize imported repository tables.
     fn import(root: &Path, repo: &mut Repository, source: &Path) -> Result<Repository, String> {
         let other = load(source)?;
         copy_directory(
@@ -1067,6 +1921,7 @@ mod runtime {
         repo.parents.extend(other.parents.clone());
         Ok(other)
     }
+    // verus-boundary 4738edf27273ab906325682350bca887c30ddb2174f1724f80530616f8556b9a Convert a fixture URL or configured remote into a platform path.
     fn remote(repo: &Repository, name: &str) -> PathBuf {
         PathBuf::from(
             repo.remotes
@@ -1077,32 +1932,35 @@ mod runtime {
         )
     }
 
+    // verus-boundary fb680e0e82cead18c31ace752532267b52166cf30c49c1fcd5e0619a9bf272d7 Resolve -C paths, acquire the repository lock and invoke entry_point and operation effects, releasing the lock before hooks.
     pub fn run(mut root: PathBuf, raw: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+        use super::{CommitError, GlobalOption};
         let mut args = Vec::new();
         let mut no_replace_objects = false;
         let mut i = 0;
         while i < raw.len() {
-            match raw[i].as_str() {
-                "-C" => {
+            let arg = raw[i].as_str();
+            match super::global_option(arg, arg.starts_with("--git-dir=")) {
+                GlobalOption::Directory => {
                     let p = PathBuf::from(raw.get(i + 1).ok_or("missing -C")?);
                     root = if p.is_absolute() { p } else { root.join(p) };
                     i += 2;
                 }
-                value if value.starts_with("--git-dir=") => {
-                    root = PathBuf::from(value.trim_start_matches("--git-dir="));
+                GlobalOption::GitDir => {
+                    root = PathBuf::from(arg.trim_start_matches("--git-dir="));
                     i += 1;
                 }
-                "-c" => {
+                GlobalOption::Config => {
                     i += 2;
                 }
-                "--no-optional-locks" | "--literal-pathspecs" => {
+                GlobalOption::Ignore => {
                     i += 1;
                 }
-                "--no-replace-objects" => {
+                GlobalOption::NoReplace => {
                     no_replace_objects = true;
                     i += 1;
                 }
-                _ => {
+                GlobalOption::Command => {
                     args.extend_from_slice(&raw[i..]);
                     break;
                 }
@@ -1113,226 +1971,38 @@ mod runtime {
             return Err(format!("unhandled Git fixture command: {args:?}"));
         }
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        if a == ["--version"] {
-            return Ok(b"git version fixture\n".to_vec());
-        }
-        // Close the option domain at the actual command boundary as well as the
-        // command-name gate. Operands remain fixture paths/messages, never tools.
-        if command == "add"
-            && a[1..].iter().any(|arg| {
-                arg.starts_with('-')
-                    && !matches!(
-                        *arg,
-                        "-A" | "--all"
-                            | "-f"
-                            | "--force"
-                            | "--pathspec-from-file=-"
-                            | "--pathspec-file-nul"
-                            | "--"
-                    )
-            })
-        {
-            return Err(format!("unhandled Git fixture argv: {a:?}"));
-        }
-        if command == "ls-files"
-            && a[1..].iter().any(|arg| {
-                arg.starts_with('-')
-                    && !matches!(
-                        *arg,
-                        "--stage"
-                            | "-z"
-                            | "--others"
-                            | "--directory"
-                            | "--no-empty-directory"
-                            | "--exclude-standard"
-                            | "--ignored"
-                            | "-v"
-                            | "--cached"
-                            | "--unmerged"
-                            | "--"
-                    )
-            })
-        {
-            return Err(format!("unhandled Git fixture argv: {a:?}"));
-        }
-        if command == "commit" {
-            let mut at = 1;
-            while at < a.len() {
-                match a[at] {
-                    "-q"
-                    | "--quiet"
-                    | "-a"
-                    | "-qa"
-                    | "--allow-empty"
-                    | "--allow-empty-message"
-                    | "--amend"
-                    | "--no-gpg-sign" => at += 1,
-                    "-m" | "-qm" | "-am" | "-qam" | "-aqm" => {
-                        if a.get(at + 1).is_none() {
-                            return Err("missing fixture commit message".into());
-                        }
-                        at += 2;
-                    }
-                    _ => return Err(format!("unhandled Git fixture argv: {a:?}")),
+        use super::EntryPoint;
+        match super::entry_point(command, a.len()) {
+            EntryPoint::Version => return Ok(b"git version fixture\n".to_vec()),
+            EntryPoint::Options => {
+                if !super::check_options(command, &a[1..]) {
+                    return Err(format!("unhandled Git fixture argv: {a:?}"));
                 }
             }
-        }
-        if command == "check-ref-format" {
-            let value = a.last().ok_or("missing ref")?;
-            if value.contains(' ')
-                || value.contains("..")
-                || value.ends_with('/')
-                || value
-                    .split('/')
-                    .any(|component| component.ends_with(".lock"))
-                || !value.contains('/')
-            {
-                return Err("invalid fixture reference".into());
+            EntryPoint::Commit => {
+                super::check_commit(&a[1..]).map_err(|failure| match failure {
+                    CommitError::MissingMessage => "missing fixture commit message".to_owned(),
+                    CommitError::Unsupported => format!("unhandled Git fixture argv: {a:?}"),
+                })?
             }
-            return Ok(vec![]);
-        }
-        if command == "init" {
-            if let Some(path) = a.get(1).filter(|p| !p.starts_with('-')) {
-                root = root.join(path);
-            }
-            let bare = a.contains(&"--bare");
-            let dir = if bare {
-                root.clone()
-            } else {
-                root.join(".git")
-            };
-            fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;
-            fs::create_dir_all(dir.join("hooks")).map_err(|e| e.to_string())?;
-            fs::create_dir_all(dir.join("info")).map_err(|e| e.to_string())?;
-            fs::write(dir.join("config"), b"[core]\nrepositoryformatversion = 0\n")
-                .map_err(|e| e.to_string())?;
-            let branch = a
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--initial-branch="))
-                .or_else(|| {
-                    a.iter()
-                        .position(|p| matches!(*p, "-b" | "--initial-branch"))
-                        .and_then(|i| a.get(i + 1).copied())
-                })
-                .unwrap_or("dev");
-            let repo = Repository {
-                width: if a.contains(&"--object-format=sha256") {
-                    64
-                } else {
-                    40
-                },
-                branch: format!("refs/heads/{branch}"),
-                bare,
-                main_root: fs::canonicalize(&root)
-                    .map_err(|e| e.to_string())?
-                    .to_str()
-                    .unwrap()
-                    .into(),
-                ..Default::default()
-            };
-            save(&root, &repo)?;
-            return Ok(vec![]);
-        }
-        if command == "clone" {
-            let mut operands = Vec::new();
-            let mut branch = None;
-            let mut depth = None;
-            let mut i = 1;
-            while i < a.len() {
-                match a[i] {
-                    "--branch" | "-b" => {
-                        branch = Some(*a.get(i + 1).ok_or("missing clone branch")?);
-                        i += 2;
-                    }
-                    "--depth" => {
-                        depth = Some(*a.get(i + 1).ok_or("missing clone depth")?);
-                        i += 2;
-                    }
-                    "--quiet" | "-q" | "--bare" | "--no-local" | "--no-hardlinks"
-                    | "--no-checkout" => i += 1,
-                    v if v.starts_with("--depth=") => {
-                        depth = Some(v.trim_start_matches("--depth="));
-                        i += 1;
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(format!("unsupported fixture clone option {v}"));
-                    }
-                    v => {
-                        operands.push(v);
-                        i += 1;
-                    }
+            EntryPoint::Init => return init(root, &a),
+            EntryPoint::Clone => return clone_repository(&root, &a),
+            EntryPoint::Repository => (),
+            EntryPoint::CheckRef => {
+                let value = a.last().ok_or("missing ref")?;
+                if !super::valid_ref(
+                    value.contains(' '),
+                    value.contains(".."),
+                    value.ends_with('/'),
+                    value
+                        .split('/')
+                        .any(|component| component.ends_with(".lock")),
+                    value.contains('/'),
+                ) {
+                    return Err("invalid fixture reference".into());
                 }
+                return Ok(vec![]);
             }
-            if operands.len() != 2 {
-                return Err(format!("unhandled clone {a:?}"));
-            }
-            let source = PathBuf::from(operands[0].trim_start_matches("file://"));
-            let target = root.join(operands[1]);
-            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-            let bare = a.contains(&"--bare");
-            copy_directory(
-                &common(&source),
-                &if bare {
-                    target.clone()
-                } else {
-                    target.join(".git")
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            let mut repo = load(&target)?;
-            repo.bare = bare;
-            repo.main_root = fs::canonicalize(&target)
-                .map_err(|e| e.to_string())?
-                .to_str()
-                .unwrap()
-                .into();
-            repo.worktrees.clear();
-            repo.remotes
-                .insert("origin".into(), source.to_str().unwrap().into());
-            for (name, oid) in repo.refs.clone() {
-                if let Some(branch) = name.strip_prefix("refs/heads/") {
-                    repo.refs
-                        .insert(format!("refs/remotes/origin/{branch}"), oid);
-                }
-            }
-            if let Some(branch) = branch {
-                repo.branch = format!("refs/heads/{branch}");
-                repo.head = resolve(&repo, branch);
-                tree(&repo, &repo.head)?;
-            }
-            if !bare && !a.contains(&"--no-checkout") {
-                let head = repo.head.clone();
-                repo.index.clear();
-                checkout(&target, &mut repo, &head)?;
-            }
-            if let Some(depth) = depth {
-                let depth = depth.parse::<usize>().map_err(|e| e.to_string())?;
-                if depth == 0 {
-                    return Err("fixture clone depth must be positive".into());
-                }
-                let (retained, boundary) = history_at_depth(&repo.parents, &repo.head, Some(depth));
-                // Boundary commit bytes retain their physical parent headers,
-                // but unavailable ancestors must not pass cat-file before fetch.
-                for oid in repo.commits.keys().filter(|oid| !retained.contains(*oid)) {
-                    fs::remove_file(common(&target).join("objects").join(oid))
-                        .map_err(|e| e.to_string())?;
-                }
-                repo.commits.retain(|oid, _| retained.contains(oid));
-                repo.parents.retain(|oid, _| retained.contains(oid));
-                repo.refs.retain(|_, oid| retained.contains(oid));
-                if !boundary.is_empty() {
-                    fs::write(
-                        common(&target).join("shallow"),
-                        boundary
-                            .into_iter()
-                            .map(|oid| format!("{oid}\n"))
-                            .collect::<String>(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-            }
-            save(&target, &repo)?;
-            return Ok(vec![]);
         }
         // Current consumers sometimes invoke legacy acquisition from a subdirectory.
         while !root.join(".git").exists() && !root.join("fixture.json").exists() {
@@ -1349,418 +2019,30 @@ mod runtime {
         command_lock.lock().map_err(|e| e.to_string())?;
         let mut repo = load(&root)?;
         let mut out = Vec::new();
-        match command {
-            "add" => {
-                let force = a.contains(&"-f") || a.contains(&"--force");
-                let mut paths: Vec<String> = a[1..]
-                    .iter()
-                    .filter(|p| !p.starts_with('-'))
-                    .map(|p| (*p).to_owned())
-                    .collect();
-                let from_input = a.contains(&"--pathspec-from-file=-");
-                if from_input {
-                    paths = input
-                        .split(|b| *b == 0)
-                        .filter(|p| !p.is_empty())
-                        .map(|p| String::from_utf8(p.to_vec()).map_err(|e| e.to_string()))
-                        .collect::<Result<_, _>>()?;
-                }
-                let all = !from_input
-                    && (paths.iter().any(|p| p == ".")
-                        || a.contains(&"--all")
-                        || a.contains(&"-A"));
-                let mut files = Vec::new();
-                walk(&root, &root, &mut files, false).map_err(|e| e.to_string())?;
-                if all || a.contains(&"--all") || a.contains(&"-A") {
-                    repo.index.retain(|p, _| {
-                        !(all
-                            || paths
-                                .iter()
-                                .any(|v| p == v || p.starts_with(&format!("{v}/"))))
-                            || fs::symlink_metadata(root.join(p)).is_ok()
-                    });
-                }
-                repo.unmerged.retain(|path| {
-                    !(all
-                        || paths
-                            .iter()
-                            .any(|p| path == p || path.starts_with(&format!("{p}/"))))
-                });
-                for path in files {
-                    if !(all
-                        || paths.iter().any(|p| {
-                            path == *p || (!from_input && path.starts_with(&format!("{p}/")))
-                        }))
-                    {
-                        continue;
-                    }
-                    if !force && ignored(&root, &path) && !repo.index.contains_key(&path) {
-                        continue;
-                    }
-                    let (mut e, mut bytes) =
-                        entry(&root, &path, repo.width).map_err(|e| e.to_string())?;
-                    // These explicit fixture controls model Git's conversion result;
-                    // the production checkout must still inspect physical raw bytes.
-                    if path == "payload" {
-                        let attrs =
-                            fs::read_to_string(root.join(".gitattributes")).unwrap_or_default();
-                        if attrs.contains("payload filter=hide") {
-                            bytes = b"canonical\n".to_vec();
-                        }
-                        if attrs.contains("payload text") {
-                            bytes = super::normalize_text(&bytes);
-                        }
-                        e.oid = hash("blob", &bytes, repo.width);
-                    }
-                    fs::write(common(&root).join("objects").join(&e.oid), bytes)
-                        .map_err(|e| e.to_string())?;
-                    repo.index.insert(path, e);
-                }
-                save(&root, &repo)?;
-            }
-            "commit" => {
-                if a.iter()
-                    .any(|v| matches!(*v, "-a" | "-am" | "-qam" | "-aqm" | "-qa"))
-                {
-                    let paths: Vec<_> = repo.index.keys().cloned().collect();
-                    for path in paths {
-                        if fs::symlink_metadata(root.join(&path)).is_ok() {
-                            let (entry, bytes) =
-                                entry(&root, &path, repo.width).map_err(|e| e.to_string())?;
-                            fs::write(common(&root).join("objects").join(&entry.oid), bytes)
-                                .map_err(|e| e.to_string())?;
-                            repo.index.insert(path, entry);
-                        } else {
-                            repo.index.remove(&path);
-                        }
-                    }
-                }
-                let parents = if a.contains(&"--amend") {
-                    repo.parents
-                        .get(&repo.head)
-                        .cloned()
-                        .ok_or("cannot amend an unborn fixture HEAD")?
-                } else if repo.head.is_empty() {
-                    vec![]
-                } else {
-                    vec![repo.head.clone()]
-                };
-                let snapshot = repo.index.clone();
-                let oid = commit(&root, &mut repo, snapshot, parents)?;
-                repo.head = oid.clone();
-                if !repo.branch.is_empty() {
-                    repo.refs.insert(repo.branch.clone(), oid);
-                }
-                save(&root, &repo)?;
-            }
-            "commit-tree" => {
-                let snapshot = repo
-                    .trees
-                    .get(*a.get(1).ok_or("missing tree")?)
-                    .cloned()
-                    .ok_or("missing fixture tree")?;
-                let parents = a
-                    .windows(2)
-                    .filter(|p| p[0] == "-p")
-                    .map(|p| resolve(&repo, p[1]))
-                    .collect();
-                let oid = commit(&root, &mut repo, snapshot, parents)?;
-                save(&root, &repo)?;
-                out = format!("{oid}\n").into_bytes();
-            }
-            "rev-parse" => {
-                let mut symbolic = false;
-                let mut abbrev = false;
-                let mut git_path = false;
-                for value in &a[1..] {
-                    if git_path {
-                        if *value != "shallow" {
-                            return Err(format!("unhandled rev-parse Git path {a:?}"));
-                        }
-                        out.extend_from_slice(
-                            format!("{}\n", common(&root).join(value).display()).as_bytes(),
-                        );
-                        git_path = false;
-                        continue;
-                    }
-                    if *value == "--git-path" {
-                        git_path = true;
-                        continue;
-                    }
-                    if *value == "--symbolic-full-name" {
-                        symbolic = true;
-                        continue;
-                    }
-                    if *value == "--abbrev-ref" {
-                        abbrev = true;
-                        continue;
-                    }
-                    if matches!(
-                        *value,
-                        "--verify" | "--revs-only" | "--end-of-options" | "--path-format=absolute"
-                    ) {
-                        continue;
-                    }
-                    let text = match *value {
-                        "--show-toplevel" => root.to_str().unwrap().into(),
-                        "--git-common-dir" => common(&root).to_str().unwrap().into(),
-                        "--absolute-git-dir" | "--git-dir" => {
-                            metadata(&root).to_str().unwrap().into()
-                        }
-                        "--is-bare-repository" => repo.bare.to_string(),
-                        "--is-inside-work-tree" => (!repo.bare).to_string(),
-                        "--is-shallow-repository" => {
-                            common(&root).join("shallow").is_file().to_string()
-                        }
-                        "--show-object-format" => {
-                            if repo.width == 64 { "sha256" } else { "sha1" }.into()
-                        }
-                        "HEAD" if abbrev => {
-                            if repo.branch.is_empty() {
-                                "HEAD".into()
-                            } else {
-                                repo.branch.trim_start_matches("refs/heads/").into()
-                            }
-                        }
-                        "HEAD" if symbolic => {
-                            if repo.branch.is_empty() {
-                                "HEAD".into()
-                            } else {
-                                repo.branch.clone()
-                            }
-                        }
-                        value
-                            if value.ends_with("^{tree}")
-                                && repo.trees.contains_key(value.trim_end_matches("^{tree}")) =>
-                        {
-                            value.trim_end_matches("^{tree}").into()
-                        }
-                        value if value.ends_with("^{tree}") => hash(
-                            "tree",
-                            &serde_json::to_vec(tree(&repo, value.trim_end_matches("^{tree}"))?)
-                                .unwrap(),
-                            repo.width,
-                        ),
-                        value if value.starts_with('-') => {
-                            return Err(format!("unhandled rev-parse {a:?}"));
-                        }
-                        value if value.contains(':') => {
-                            object(&repo, value, !no_replace_objects)?.0
-                        }
-                        value => {
-                            let (oid, _) = object(&repo, value, !no_replace_objects)?;
-                            if !common(&root).join("objects").join(&oid).is_file() {
-                                return Err(format!("missing fixture object {value}"));
-                            }
-                            oid
-                        }
-                    };
-                    out.extend_from_slice(format!("{text}\n").as_bytes());
-                }
-                if git_path {
-                    return Err("missing fixture Git path".into());
-                }
-            }
-            "show" if a.len() == 2 => {
+        use super::Operation;
+        match super::operation(&a) {
+            Operation::Add => return stage(&root, &mut repo, &a, input),
+            Operation::Commit => return record_commit(&root, &mut repo, &a),
+            Operation::CommitTree => return commit_tree(&root, &mut repo, &a),
+            Operation::RevParse => return rev_parse(&root, &mut repo, &a, no_replace_objects),
+            Operation::Show => {
                 let (oid, _) = object(&repo, a.last().unwrap(), !no_replace_objects)?;
                 out =
                     fs::read(common(&root).join("objects").join(oid)).map_err(|e| e.to_string())?;
             }
-            "ls-tree" => {
-                let (revision, selected) = if a.len() == 4 && a[1..3] == ["-rz", "--full-tree"] {
-                    (a[3], None)
-                } else if a.len() == 5 && a[1] == "-z" && a[3] == "--" {
-                    (a[2], Some(a[4]))
-                } else if a.len() == 5 && a[1] == "-rz" && a[3] == "--" {
-                    (a[2], Some(a[4]))
-                } else {
-                    return Err(format!("unhandled ls-tree {a:?}"));
-                };
-                let snapshot = repo
-                    .trees
-                    .get(revision)
-                    .map(Ok)
-                    .unwrap_or_else(|| tree(&repo, revision))?;
-                for (path, e) in snapshot {
-                    if selected.is_some_and(|s| !super::literal_path(path.as_bytes(), s.as_bytes()))
-                    {
-                        continue;
-                    }
-                    out.extend_from_slice(
-                        format!("{} blob {}\t{path}\0", e.mode, e.oid).as_bytes(),
-                    );
-                }
-            }
-            "cat-file" => {
-                if a.get(1)
-                    .is_some_and(|s| *s == "--batch" || s.starts_with("--batch-check"))
-                    && (a.len() == 2 || (a.len() == 3 && a[2] == "-z"))
-                {
-                    use super::BatchRecord;
-                    let separator = super::batch_query_separator(a.contains(&"-z"));
-                    for query in input.split(|b| *b == separator).filter(|s| !s.is_empty()) {
-                        let query = std::str::from_utf8(query).map_err(|e| e.to_string())?;
-                        let found = object(&repo, query, !no_replace_objects).ok().and_then(
-                            |(oid, kind)| {
-                                fs::read(common(&root).join("objects").join(&oid))
-                                    .ok()
-                                    .map(|bytes| (oid, kind, bytes))
-                            },
-                        );
-                        match (super::batch_record(a[1], found.is_some()), found) {
-                            (BatchRecord::Type, Some((oid, kind, _))) => {
-                                out.extend_from_slice(format!("{oid} {kind}\n").as_bytes());
-                            }
-                            (
-                                record @ (BatchRecord::Size | BatchRecord::Content),
-                                Some((oid, kind, bytes)),
-                            ) => {
-                                out.extend_from_slice(
-                                    format!("{oid} {kind} {}\n", bytes.len()).as_bytes(),
-                                );
-                                if let BatchRecord::Content = record {
-                                    out.extend_from_slice(&bytes);
-                                    out.push(b'\n');
-                                }
-                            }
-                            (BatchRecord::Missing, None) => {
-                                out.extend_from_slice(format!("{query} missing\n").as_bytes());
-                            }
-                            _ => unreachable!("batch record differs from object observation"),
-                        }
-                    }
-                } else if a.len() == 3 && matches!(a[1], "-e" | "-t" | "-p" | "blob" | "commit") {
-                    let (oid, kind) = object(&repo, a[2], !no_replace_objects)?;
-                    let output = cat_file_output(a[1], kind).ok_or("wrong fixture object type")?;
-                    let bytes = fs::read(common(&root).join("objects").join(oid))
-                        .map_err(|e| e.to_string())?;
-                    match output {
-                        CatFileOutput::Silent => {}
-                        CatFileOutput::Kind => out = format!("{kind}\n").into_bytes(),
-                        CatFileOutput::Bytes => out = bytes,
-                    }
-                } else {
-                    return Err(format!("unhandled cat-file {a:?}"));
-                }
-            }
-            "ls-files" => {
-                if a.contains(&"--unmerged") {
-                    return Ok(if !repo.unmerged.is_empty() {
-                        b"100644 fixture 1\tconflict\n".to_vec()
-                    } else {
-                        vec![]
-                    });
-                }
-                let mut files = Vec::new();
-                let other = a.contains(&"--others");
-                if other {
-                    walk(&root, &root, &mut files, false).map_err(|e| e.to_string())?;
-                } else {
-                    files.extend(repo.index.keys().cloned());
-                }
-                let selected = a.iter().position(|s| *s == "--").map(|i| &a[i + 1..]);
-                if other {
-                    files.retain(|path| {
-                        !selected.is_some_and(|paths| {
-                            paths.iter().any(|s| {
-                                s.strip_prefix(":(top,exclude,literal)").is_some_and(|p| {
-                                    super::literal_prefix(path.as_bytes(), p.as_bytes())
-                                })
-                            })
-                        })
-                    });
-                }
-                files.sort();
-                if other && a.contains(&"--directory") {
-                    files = files
-                        .into_iter()
-                        .filter(|p| !repo.index.contains_key(p))
-                        .map(|path| {
-                            for (at, _) in path.match_indices('/') {
-                                let prefix = &path[..=at];
-                                if super::untracked_directory(repo.index.keys().any(|tracked| {
-                                    super::literal_prefix(tracked.as_bytes(), prefix.as_bytes())
-                                })) {
-                                    return prefix.to_owned();
-                                }
-                            }
-                            path
-                        })
-                        .collect();
-                    files.sort();
-                    files.dedup();
-                }
-                let selected = a.iter().position(|s| *s == "--").map(|i| &a[i + 1..]);
-                let operands: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|p| !p.starts_with('-'))
-                    .copied()
-                    .collect();
-                for path in files {
-                    if other && repo.index.contains_key(&path) {
-                        continue;
-                    }
-                    if other
-                        && a.contains(&"--exclude-standard")
-                        && ignored(&root, &path) != a.contains(&"--ignored")
-                    {
-                        continue;
-                    }
-                    if selected.is_none()
-                        && !operands.is_empty()
-                        && !operands
-                            .iter()
-                            .any(|p| super::literal_path(path.as_bytes(), p.as_bytes()))
-                    {
-                        continue;
-                    }
-                    if let Some(selected) = selected {
-                        if selected
-                            .iter()
-                            .filter(|s| !s.starts_with(":("))
-                            .any(|s| *s != ".")
-                            && !selected
-                                .iter()
-                                .any(|s| super::literal_path(path.as_bytes(), s.as_bytes()))
-                        {
-                            continue;
-                        }
-                        if selected.iter().any(|s| {
-                            s.strip_prefix(":(top,exclude,literal)").is_some_and(|p| {
-                                super::literal_prefix(path.as_bytes(), p.as_bytes())
-                            })
-                        }) {
-                            continue;
-                        }
-                    }
-                    if a.contains(&"--stage") {
-                        let e = &repo.index[&path];
-                        out.extend_from_slice(format!("{} {} 0\t", e.mode, e.oid).as_bytes());
-                    } else if a.contains(&"-v") {
-                        out.extend_from_slice(
-                            format!(
-                                "{} ",
-                                repo.flags.get(&path).map(String::as_str).unwrap_or("H")
-                            )
-                            .as_bytes(),
-                        );
-                    }
-                    out.extend_from_slice(path.as_bytes());
-                    out.push(if a.contains(&"-z") { 0 } else { b'\n' });
-                }
-            }
-            "config" if a == ["config", "--local", "--get", "core.repositoryformatversion"] => {
-                out = b"0\n".to_vec()
-            }
-            "config" if a.len() == 4 && a[1] == "--add" => {
+            Operation::LsTree => return ls_tree(&mut repo, &a),
+            Operation::CatFile => return cat_file(&root, &mut repo, &a, input, no_replace_objects),
+            Operation::LsFiles => return ls_files(&root, &mut repo, &a),
+            Operation::ConfigFormat => out = b"0\n".to_vec(),
+            Operation::ConfigAdd => {
                 repo.config.insert(a[2].into(), a[3].into());
                 save(&root, &repo)?;
             }
-            "config" if a.len() == 3 && !a[1].starts_with('-') => {
+            Operation::ConfigSet => {
                 repo.config.insert(a[1].into(), a[2].into());
                 save(&root, &repo)?;
             }
-            "config" if a.len() == 3 && a[1] == "--get" => {
+            Operation::ConfigGet => {
                 out = format!(
                     "{}\n",
                     repo.config
@@ -1769,95 +2051,13 @@ mod runtime {
                 )
                 .into_bytes();
             }
-            "diff" if a.len() == 4 && a[1] == "--name-only" && a[3] == "--" => {
+            Operation::DiffNames => {
                 tree(&repo, a[2])?;
                 out = changed_paths(&root, &repo, tree(&repo, a[2])?, false)?.into_bytes();
             }
-            "update-index" => {
-                let args: Vec<_> = a[1..].iter().filter(|v| **v != "--").copied().collect();
-                match args.as_slice() {
-                    ["--force-remove", path] => {
-                        repo.index.remove(*path);
-                    }
-                    [flag, path]
-                        if matches!(
-                            *flag,
-                            "--assume-unchanged"
-                                | "--skip-worktree"
-                                | "--no-assume-unchanged"
-                                | "--no-skip-worktree"
-                        ) =>
-                    {
-                        repo.flags.insert(
-                            (*path).into(),
-                            match *flag {
-                                "--skip-worktree" => "S",
-                                "--assume-unchanged" => "h",
-                                _ => "H",
-                            }
-                            .into(),
-                        );
-                    }
-                    ["--chmod=+x", path] => {
-                        repo.index
-                            .get_mut(*path)
-                            .ok_or("missing fixture index path")?
-                            .mode = "100755".into()
-                    }
-                    ["--add", "--cacheinfo", value] => {
-                        let parts: Vec<_> = value.split(',').collect();
-                        if parts.len() != 3 || parts[0] != "160000" {
-                            return Err("unsupported fixture cacheinfo".into());
-                        }
-                        repo.index.insert(
-                            parts[2].into(),
-                            Entry {
-                                mode: parts[0].into(),
-                                oid: parts[1].into(),
-                            },
-                        );
-                    }
-                    _ => return Err(format!("unsupported update-index {a:?}")),
-                }
-                save(&root, &repo)?;
-            }
-            "update-ref" => {
-                let args: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|v| **v != "--no-deref")
-                    .copied()
-                    .collect();
-                let delete = args.first() == Some(&"-d");
-                let at = usize::from(delete);
-                let selected = *args.get(at).ok_or("missing update-ref name")?;
-                let name =
-                    super::ref_update_target(selected, &repo.branch, a.contains(&"--no-deref"));
-                let current = if name == "HEAD" {
-                    repo.head.as_str()
-                } else {
-                    repo.refs.get(name).map(String::as_str).unwrap_or("")
-                };
-                let expected = args.get(at + if delete { 1 } else { 2 }).copied();
-                if !super::ref_compare_allows(current.as_bytes(), expected.map(str::as_bytes)) {
-                    return Err("fixture update-ref compare failed".into());
-                }
-                if delete {
-                    repo.refs.remove(name);
-                    let _ = fs::remove_file(common(&root).join(name));
-                } else {
-                    let oid = resolve(&repo, args.get(at + 1).ok_or("missing update-ref object")?);
-                    tree(&repo, &oid)?;
-                    repo.symbolic.remove(name);
-                    repo.refs.insert(name.into(), oid.clone());
-                    if repo.branch == name || name == "HEAD" {
-                        repo.head = oid;
-                    }
-                }
-                save(&root, &repo)?;
-            }
-            "restore"
-                if a.len() > 1 && a[1..].iter().all(|p| *p == "--" || !p.starts_with('-')) =>
-            {
+            Operation::UpdateIndex => return update_index(&root, &mut repo, &a),
+            Operation::UpdateRef => return update_ref(&root, &mut repo, &a),
+            Operation::Restore => {
                 for path in a[1..].iter().filter(|p| **p != "--") {
                     let e = repo
                         .index
@@ -1866,154 +2066,10 @@ mod runtime {
                     materialize(&root, path, e)?;
                 }
             }
-            "reset" if a.len() == 3 && matches!(a[1], "--mixed" | "--hard" | "--soft") => {
-                if a[1] == "--hard" {
-                    checkout(&root, &mut repo, a[2])?;
-                } else {
-                    if a[1] != "--soft" {
-                        repo.index = tree(&repo, a[2])?.clone();
-                    }
-                    repo.head = resolve(&repo, a[2]);
-                }
-                if !repo.branch.is_empty() {
-                    repo.refs.insert(repo.branch.clone(), repo.head.clone());
-                }
-                save(&root, &repo)?;
-            }
-            "checkout" | "switch" => {
-                let args: Vec<_> = a[1..].iter().filter(|v| **v != "-q").copied().collect();
-                if args.first() == Some(&"--orphan") {
-                    repo.branch =
-                        format!("refs/heads/{}", args.get(1).ok_or("missing orphan name")?);
-                    repo.head.clear();
-                    save(&root, &repo)?;
-                } else if let Some(at) = args.iter().position(|v| *v == "--") {
-                    let revision = args
-                        .first()
-                        .filter(|s| **s != "--")
-                        .copied()
-                        .unwrap_or("HEAD");
-                    let snap = tree(&repo, revision)?.clone();
-                    for path in &args[at + 1..] {
-                        let e = snap.get(*path).ok_or("missing checkout fixture path")?;
-                        fs::write(
-                            root.join(path),
-                            fs::read(common(&root).join("objects").join(&e.oid))
-                                .map_err(|e| e.to_string())?,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        repo.index.insert((*path).into(), e.clone());
-                    }
-                    save(&root, &repo)?;
-                } else {
-                    let new = args
-                        .iter()
-                        .position(|v| matches!(*v, "-b" | "-B" | "-qb" | "-c"));
-                    let (revision, branch) = if let Some(at) = new {
-                        let name = args.get(at + 1).ok_or("missing branch")?;
-                        (
-                            args.get(at + 2).copied().unwrap_or("HEAD"),
-                            format!("refs/heads/{name}"),
-                        )
-                    } else {
-                        let revision = args
-                            .iter()
-                            .find(|v| !v.starts_with('-'))
-                            .copied()
-                            .unwrap_or("HEAD");
-                        let branch = format!("refs/heads/{revision}");
-                        (
-                            revision,
-                            if !args.contains(&"--detach") && repo.refs.contains_key(&branch) {
-                                branch
-                            } else {
-                                String::new()
-                            },
-                        )
-                    };
-                    let oid = resolve(&repo, revision);
-                    checkout(&root, &mut repo, &oid)?;
-                    repo.branch = branch;
-                    if !repo.branch.is_empty() {
-                        repo.refs.insert(repo.branch.clone(), oid);
-                    }
-                    save(&root, &repo)?;
-                    drop(command_lock);
-                    run_hook(&root)?;
-                }
-            }
-            "status"
-                if a[1..].iter().all(|v| {
-                    matches!(
-                        *v,
-                        "--porcelain"
-                            | "--porcelain=v1"
-                            | "--untracked-files=normal"
-                            | "--untracked-files=all"
-                            | "--ignore-submodules=none"
-                            | "-z"
-                            | "--short"
-                            | "--ignored"
-                    )
-                }) =>
-            {
-                let empty = Tree::new();
-                let snapshot = if repo.head.is_empty() {
-                    &empty
-                } else {
-                    tree(&repo, "HEAD")?
-                };
-                let report_ignored = a.contains(&"--ignored");
-                let terminator = super::status_terminator(a.contains(&"-z"));
-                let mut files = Vec::new();
-                walk(&root, &root, &mut files, !report_ignored).map_err(|e| e.to_string())?;
-                let mut write_record = |(first, second), path: &str| {
-                    out.extend_from_slice(&[first, second]);
-                    out.push(b' ');
-                    out.extend_from_slice(path.as_bytes());
-                    out.push(terminator);
-                };
-                let core_filemode = repo.config.get("core.filemode").map(String::as_str);
-                let paths: std::collections::BTreeSet<_> =
-                    snapshot.keys().chain(repo.index.keys()).cloned().collect();
-                for path in paths {
-                    let actual = match entry(&root, &path, repo.width) {
-                        Ok((actual, _)) => Some(actual),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::NotFound
-                                    | io::ErrorKind::NotADirectory
-                                    | io::ErrorKind::IsADirectory
-                            ) =>
-                        {
-                            None
-                        }
-                        Err(error) => {
-                            return Err(traversal_error(&root.join(&path), error).to_string());
-                        }
-                    };
-                    if let Some(status) = super::status_tracked(
-                        snapshot.get(&path).map(Entry::fields),
-                        repo.index.get(&path).map(Entry::fields),
-                        actual.as_ref().map(Entry::fields),
-                        core_filemode,
-                    ) {
-                        write_record(status, &path);
-                    }
-                }
-                for path in files {
-                    let tracked = snapshot.contains_key(&path) || repo.index.contains_key(&path);
-                    // The default walk already pruned ignored paths before opening them.
-                    let matched_ignore = !tracked && report_ignored && ignored(&root, &path);
-                    if let Some(status) =
-                        super::status_untracked(tracked, matched_ignore, report_ignored)
-                    {
-                        write_record(status, &path);
-                    }
-                }
-            }
-            "worktree" if a.get(1) == Some(&"add") => {
+            Operation::Reset => return reset(&root, &mut repo, &a),
+            Operation::Checkout => return checkout_branch(&root, &mut repo, &a, command_lock),
+            Operation::Status => return status(&root, &mut repo, &a),
+            Operation::AddWorktree => {
                 let previous = repo.worktrees.clone();
                 let output = worktree(&root, &mut repo, &a)?;
                 let added = repo
@@ -2026,22 +2082,1514 @@ mod runtime {
                 run_hook(Path::new(&added))?;
                 return Ok(output);
             }
-            _ => return extra(&root, &mut repo, &a, input),
+            other => return extra(other, &root, &mut repo, &a, input),
         }
         Ok(out)
     }
 
+    // verus-boundary fce5f79dd42421c82ececb2c7ff08288d1925ae3013604136acd879c70c40991 Create repository directories and configuration with initial_settings and the canonical host path.
+    fn init(mut root: PathBuf, a: &[&str]) -> Result<Vec<u8>, String> {
+        if let Some(path) = a.get(1).filter(|p| !p.starts_with('-')) {
+            root = root.join(path);
+        }
+        let bare = a.contains(&"--bare");
+        let dir = if bare {
+            root.clone()
+        } else {
+            root.join(".git")
+        };
+        fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir.join("hooks")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir.join("info")).map_err(|e| e.to_string())?;
+        fs::write(dir.join("config"), b"[core]\nrepositoryformatversion = 0\n")
+            .map_err(|e| e.to_string())?;
+        let (branch, width) = super::initial_settings(
+            a.iter()
+                .find_map(|arg| arg.strip_prefix("--initial-branch=")),
+            a.iter()
+                .position(|p| matches!(*p, "-b" | "--initial-branch"))
+                .and_then(|i| a.get(i + 1).copied()),
+            a.contains(&"--object-format=sha256"),
+        );
+        let repo = Repository {
+            width,
+            branch: format!("refs/heads/{branch}"),
+            bare,
+            main_root: fs::canonicalize(&root)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .unwrap()
+                .into(),
+            ..Default::default()
+        };
+        save(&root, &repo)?;
+        Ok(vec![])
+    }
+
+    // verus-boundary 4a2549087f46e13240910c05682a98fb872e50ffcb22cc9aa4a340c45cd866d9 Copy files and apply clone_step, clone_paths, valid_depth and walk_history to the destination.
+    fn clone_repository(root: &Path, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut operands = Vec::new();
+        let mut branch = None;
+        let mut depth = None;
+        let mut i = 1;
+        while i < a.len() {
+            let v = a[i];
+            use super::CloneStep;
+            match super::clone_step(v, v.starts_with("--depth="), v.starts_with('-')) {
+                CloneStep::Branch => {
+                    branch = Some(*a.get(i + 1).ok_or("missing clone branch")?);
+                    i += 2;
+                }
+                CloneStep::Depth => {
+                    depth = Some(*a.get(i + 1).ok_or("missing clone depth")?);
+                    i += 2;
+                }
+                CloneStep::Flag => i += 1,
+                CloneStep::InlineDepth => {
+                    depth = Some(v.trim_start_matches("--depth="));
+                    i += 1;
+                }
+                CloneStep::Unsupported => {
+                    return Err(format!("unsupported fixture clone option {v}"));
+                }
+                CloneStep::Operand => {
+                    operands.push(v);
+                    i += 1;
+                }
+            }
+        }
+        let bare = a.contains(&"--bare");
+        let (source, target, checkout_files) =
+            super::clone_paths(&operands, bare, a.contains(&"--no-checkout"))
+                .ok_or_else(|| format!("unhandled clone {a:?}"))?;
+        let source = PathBuf::from(source.trim_start_matches("file://"));
+        let target = root.join(target);
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        copy_directory(
+            &common(&source),
+            &if bare {
+                target.clone()
+            } else {
+                target.join(".git")
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let mut repo = load(&target)?;
+        repo.bare = bare;
+        repo.main_root = fs::canonicalize(&target)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .unwrap()
+            .into();
+        repo.worktrees.clear();
+        repo.remotes
+            .insert("origin".into(), source.to_str().unwrap().into());
+        for (name, oid) in repo.refs.clone() {
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                repo.refs
+                    .insert(format!("refs/remotes/origin/{branch}"), oid);
+            }
+        }
+        if let Some(branch) = branch {
+            repo.branch = format!("refs/heads/{branch}");
+            repo.head = resolve(&repo, branch);
+            tree(&repo, &repo.head)?;
+        }
+        if checkout_files {
+            let head = repo.head.clone();
+            repo.index.clear();
+            checkout(&target, &mut repo, &head)?;
+        }
+        if let Some(depth) = depth {
+            let depth = depth.parse::<usize>().map_err(|e| e.to_string())?;
+            if !super::valid_depth(Some(depth)) {
+                return Err("fixture clone depth must be positive".into());
+            }
+            let (retained, boundary, _) =
+                super::walk_history(&repo.parents, &repo.head, Some(depth), None);
+            // Boundary commit bytes retain their physical parent headers,
+            // but unavailable ancestors must not pass cat-file before fetch.
+            for oid in repo.commits.keys().filter(|oid| !retained.contains(*oid)) {
+                fs::remove_file(common(&target).join("objects").join(oid))
+                    .map_err(|e| e.to_string())?;
+            }
+            repo.commits.retain(|oid, _| retained.contains(oid));
+            repo.parents.retain(|oid, _| retained.contains(oid));
+            repo.refs.retain(|_, oid| retained.contains(oid));
+            if !boundary.is_empty() {
+                fs::write(
+                    common(&target).join("shallow"),
+                    boundary
+                        .into_iter()
+                        .map(|oid| format!("{oid}\n"))
+                        .collect::<String>(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        save(&target, &repo)?;
+        Ok(vec![])
+    }
+
+    // verus-boundary 311fac9d58e1061cc594ace2491b5635dceb95e22c5709ef03f7100159c044ac Reconcile filesystem observations and stdin paths using stage_scope, stage_path and accept_ignored.
+    fn stage(
+        root: &Path,
+        repo: &mut Repository,
+        a: &[&str],
+        input: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let force = a.contains(&"-f") || a.contains(&"--force");
+        let mut paths: Vec<String> = a[1..]
+            .iter()
+            .filter(|p| !p.starts_with('-'))
+            .map(|p| (*p).to_owned())
+            .collect();
+        let from_input = a.contains(&"--pathspec-from-file=-");
+        if from_input {
+            paths = input
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8(p.to_vec()).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?;
+        }
+        let (all, update_missing) = super::stage_scope(
+            from_input,
+            paths.iter().any(|p| p == "."),
+            a.contains(&"--all") || a.contains(&"-A"),
+        );
+        let mut files = Vec::new();
+        walk(root, root, &mut files, false).map_err(|e| e.to_string())?;
+        if update_missing {
+            repo.index.retain(|p, _| {
+                !(all
+                    || paths
+                        .iter()
+                        .any(|v| p == v || p.starts_with(&format!("{v}/"))))
+                    || fs::symlink_metadata(root.join(p)).is_ok()
+            });
+        }
+        repo.unmerged.retain(|path| {
+            !(all
+                || paths
+                    .iter()
+                    .any(|p| path == p || path.starts_with(&format!("{p}/"))))
+        });
+        for path in files {
+            if !all
+                && !paths.iter().any(|p| {
+                    super::stage_path(
+                        all,
+                        path == *p,
+                        from_input,
+                        !from_input && path.starts_with(&format!("{p}/")),
+                    )
+                })
+            {
+                continue;
+            }
+            if !super::accept_ignored(
+                force,
+                !force && ignored(root, &path),
+                repo.index.contains_key(&path),
+            ) {
+                continue;
+            }
+            let (mut e, mut bytes) = entry(root, &path, repo.width).map_err(|e| e.to_string())?;
+            // These explicit fixture controls model Git's conversion result;
+            // the production checkout must still inspect physical raw bytes.
+            if path == "payload" {
+                let attrs = fs::read_to_string(root.join(".gitattributes")).unwrap_or_default();
+                if attrs.contains("payload filter=hide") {
+                    bytes = b"canonical\n".to_vec();
+                }
+                if attrs.contains("payload text") {
+                    bytes = super::normalize_text(&bytes);
+                }
+                e.oid = hash("blob", &bytes, repo.width);
+            }
+            fs::write(common(root).join("objects").join(&e.oid), bytes)
+                .map_err(|e| e.to_string())?;
+            repo.index.insert(path, e);
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary ebcccdada71c5b56b9a759292b0eb5ab5b310a2c3e2e89eb4f27652fb103fdab Read staged files and persist the commit with commit_parents and current branch state.
+    fn record_commit(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        if a.iter()
+            .any(|v| matches!(*v, "-a" | "-am" | "-qam" | "-aqm" | "-qa"))
+        {
+            let paths: Vec<_> = repo.index.keys().cloned().collect();
+            for path in paths {
+                if fs::symlink_metadata(root.join(&path)).is_ok() {
+                    let (entry, bytes) =
+                        entry(root, &path, repo.width).map_err(|e| e.to_string())?;
+                    fs::write(common(root).join("objects").join(&entry.oid), bytes)
+                        .map_err(|e| e.to_string())?;
+                    repo.index.insert(path, entry);
+                } else {
+                    repo.index.remove(&path);
+                }
+            }
+        }
+        let amend = a.contains(&"--amend");
+        let parents = super::commit_parents(
+            amend,
+            if amend {
+                repo.parents.get(&repo.head).cloned()
+            } else {
+                None
+            },
+            (!amend && !repo.head.is_empty()).then(|| repo.head.clone()),
+        )?;
+        let snapshot = repo.index.clone();
+        let oid = commit(root, repo, snapshot, parents)?;
+        repo.head = oid.clone();
+        if !repo.branch.is_empty() {
+            repo.refs.insert(repo.branch.clone(), oid);
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary fa416f6f3bf8da5c574b9894d5ae347c38473d711ca28b134cecd50046c73359 Resolve serialized parent and tree objects and write the commit bytes.
+    fn commit_tree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let snapshot = repo
+            .trees
+            .get(*a.get(1).ok_or("missing tree")?)
+            .cloned()
+            .ok_or("missing fixture tree")?;
+        let parents = a
+            .windows(2)
+            .filter(|p| p[0] == "-p")
+            .map(|p| resolve(repo, p[1]))
+            .collect();
+        let oid = commit(root, repo, snapshot, parents)?;
+        save(root, repo)?;
+        let out = format!("{oid}\n").into_bytes();
+
+        Ok(out)
+    }
+
+    // verus-boundary 1810f45f1e4e75b9883c56cccfdf9db14172518e280362810a232c6f208e5a48 Render revision_query results using paths, repository metadata and stored object bytes.
+    fn rev_parse(
+        root: &Path,
+        repo: &mut Repository,
+        a: &[&str],
+        no_replace_objects: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let mut symbolic = false;
+        let mut abbrev = false;
+        let mut git_path = false;
+        use super::RevisionQuery as Query;
+        for &value in &a[1..] {
+            let query = super::revision_query(
+                value,
+                git_path,
+                abbrev,
+                symbolic,
+                repo.branch.is_empty(),
+                value.ends_with("^{tree}"),
+                value.starts_with('-'),
+                value.contains(':'),
+            );
+            let text = match query {
+                Query::BadPath => return Err(format!("unhandled rev-parse Git path {a:?}")),
+                Query::ShallowPath => {
+                    git_path = false;
+                    common(root).join(value).display().to_string()
+                }
+                Query::Path => {
+                    git_path = true;
+                    continue;
+                }
+                Query::Symbolic => {
+                    symbolic = true;
+                    continue;
+                }
+                Query::Abbrev => {
+                    abbrev = true;
+                    continue;
+                }
+                Query::Skip => continue,
+                Query::Root => root.to_str().unwrap().into(),
+                Query::Common => common(root).to_str().unwrap().into(),
+                Query::Metadata => metadata(root).to_str().unwrap().into(),
+                Query::Bare => repo.bare.to_string(),
+                Query::Inside => (!repo.bare).to_string(),
+                Query::Shallow => common(root).join("shallow").is_file().to_string(),
+                Query::Format => super::object_format(repo.width).into(),
+                Query::Head => "HEAD".into(),
+                Query::Short => repo.branch.trim_start_matches("refs/heads/").into(),
+                Query::Full => repo.branch.clone(),
+                Query::Tree if repo.trees.contains_key(value.trim_end_matches("^{tree}")) => {
+                    value.trim_end_matches("^{tree}").into()
+                }
+                Query::Tree => hash(
+                    "tree",
+                    &serde_json::to_vec(tree(repo, value.trim_end_matches("^{tree}"))?).unwrap(),
+                    repo.width,
+                ),
+                Query::Unsupported => {
+                    return Err(format!("unhandled rev-parse {a:?}"));
+                }
+                Query::AtPath => object(repo, value, !no_replace_objects)?.0,
+                Query::Object => {
+                    let (oid, _) = object(repo, value, !no_replace_objects)?;
+                    if !common(root).join("objects").join(&oid).is_file() {
+                        return Err(format!("missing fixture object {value}"));
+                    }
+                    oid
+                }
+            };
+            out.extend_from_slice(format!("{text}\n").as_bytes());
+        }
+        if git_path {
+            return Err("missing fixture Git path".into());
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 7b585091755f3bff963c2a4692300c7efa6db827fa054c519bcca0b46d6f6208 Read and render tree_query results with literal_path filtering.
+    fn ls_tree(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let (revision, selected) =
+            super::tree_query(a).ok_or_else(|| format!("unhandled ls-tree {a:?}"))?;
+        let snapshot = repo
+            .trees
+            .get(revision)
+            .map(Ok)
+            .unwrap_or_else(|| tree(repo, revision))?;
+        for (path, e) in snapshot {
+            if selected.is_some_and(|s| !super::literal_path(path.as_bytes(), s.as_bytes())) {
+                continue;
+            }
+            out.extend_from_slice(format!("{} blob {}\t{path}\0", e.mode, e.oid).as_bytes());
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary b7121d76aa7407d8c1fba9753b2d9c3112d51af144ff531aa56c15f8a82a20a9 Read object files and emit batch_record or cat_file_output bytes to the caller.
+    fn cat_file(
+        root: &Path,
+        repo: &mut Repository,
+        a: &[&str],
+        input: &[u8],
+        no_replace_objects: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        if a.get(1)
+            .is_some_and(|s| *s == "--batch" || s.starts_with("--batch-check"))
+            && (a.len() == 2 || (a.len() == 3 && a[2] == "-z"))
+        {
+            use super::BatchRecord;
+            let separator = super::batch_query_separator(a.contains(&"-z"));
+            for query in input.split(|b| *b == separator).filter(|s| !s.is_empty()) {
+                let query = std::str::from_utf8(query).map_err(|e| e.to_string())?;
+                let found =
+                    object(repo, query, !no_replace_objects)
+                        .ok()
+                        .and_then(|(oid, kind)| {
+                            fs::read(common(root).join("objects").join(&oid))
+                                .ok()
+                                .map(|bytes| (oid, kind, bytes))
+                        });
+                match (super::batch_record(a[1], found.is_some()), found) {
+                    (BatchRecord::Type, Some((oid, kind, _))) => {
+                        out.extend_from_slice(format!("{oid} {kind}\n").as_bytes());
+                    }
+                    (
+                        record @ (BatchRecord::Size | BatchRecord::Content),
+                        Some((oid, kind, bytes)),
+                    ) => {
+                        out.extend_from_slice(format!("{oid} {kind} {}\n", bytes.len()).as_bytes());
+                        if let BatchRecord::Content = record {
+                            out.extend_from_slice(&bytes);
+                            out.push(b'\n');
+                        }
+                    }
+                    (BatchRecord::Missing, None) => {
+                        out.extend_from_slice(format!("{query} missing\n").as_bytes());
+                    }
+                    _ => unreachable!("batch record differs from object observation"),
+                }
+            }
+        } else if a.len() == 3 && matches!(a[1], "-e" | "-t" | "-p" | "blob" | "commit") {
+            let (oid, kind) = object(repo, a[2], !no_replace_objects)?;
+            let output = cat_file_output(a[1], kind).ok_or("wrong fixture object type")?;
+            let bytes =
+                fs::read(common(root).join("objects").join(oid)).map_err(|e| e.to_string())?;
+            match output {
+                CatFileOutput::Silent => {}
+                CatFileOutput::Kind => out = format!("{kind}\n").into_bytes(),
+                CatFileOutput::Bytes => out = bytes,
+            }
+        } else {
+            return Err(format!("unhandled cat-file {a:?}"));
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary efdc134eb894554138099d4d45ecaf8a78ddc84c1978279dd490f4c83dc54ab5 Enumerate directories and render index records using list_source, list_path and untracked_directory.
+    fn ls_files(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        if a.contains(&"--unmerged") {
+            return Ok(if !repo.unmerged.is_empty() {
+                b"100644 fixture 1\tconflict\n".to_vec()
+            } else {
+                vec![]
+            });
+        }
+        let mut files = Vec::new();
+        let other = a.contains(&"--others");
+        if other {
+            walk(root, root, &mut files, false).map_err(|e| e.to_string())?;
+        } else {
+            files.extend(repo.index.keys().cloned());
+        }
+        let selected = a.iter().position(|s| *s == "--").map(|i| &a[i + 1..]);
+        if other {
+            files.retain(|path| {
+                !selected.is_some_and(|paths| {
+                    paths.iter().any(|s| {
+                        s.strip_prefix(":(top,exclude,literal)")
+                            .is_some_and(|p| super::literal_prefix(path.as_bytes(), p.as_bytes()))
+                    })
+                })
+            });
+        }
+        files.sort();
+        if other && a.contains(&"--directory") {
+            files = files
+                .into_iter()
+                .filter(|p| !repo.index.contains_key(p))
+                .map(|path| {
+                    for (at, _) in path.match_indices('/') {
+                        let prefix = &path[..=at];
+                        if super::untracked_directory(repo.index.keys().any(|tracked| {
+                            super::literal_prefix(tracked.as_bytes(), prefix.as_bytes())
+                        })) {
+                            return prefix.to_owned();
+                        }
+                    }
+                    path
+                })
+                .collect();
+            files.sort();
+            files.dedup();
+        }
+        let operands: Vec<_> = a[1..]
+            .iter()
+            .filter(|p| !p.starts_with('-'))
+            .copied()
+            .collect();
+        let selectors = selected.unwrap_or(&operands);
+        let explicit = selected.map_or(!operands.is_empty(), |paths| {
+            paths.iter().any(|s| !s.starts_with(":(") && *s != ".")
+        });
+        for path in files {
+            let tracked = repo.index.contains_key(&path);
+            let standard = a.contains(&"--exclude-standard");
+            if !super::list_source(
+                other,
+                tracked,
+                standard,
+                other && !tracked && standard && ignored(root, &path),
+                a.contains(&"--ignored"),
+            ) {
+                continue;
+            }
+            if !super::list_path(
+                explicit,
+                explicit
+                    && selectors
+                        .iter()
+                        .any(|p| super::literal_path(path.as_bytes(), p.as_bytes())),
+                selected.is_some_and(|paths| {
+                    paths.iter().any(|s| {
+                        s.strip_prefix(":(top,exclude,literal)")
+                            .is_some_and(|p| super::literal_prefix(path.as_bytes(), p.as_bytes()))
+                    })
+                }),
+            ) {
+                continue;
+            }
+            if a.contains(&"--stage") {
+                let e = &repo.index[&path];
+                out.extend_from_slice(format!("{} {} 0\t", e.mode, e.oid).as_bytes());
+            } else if a.contains(&"-v") {
+                out.extend_from_slice(
+                    format!(
+                        "{} ",
+                        repo.flags.get(&path).map(String::as_str).unwrap_or("H")
+                    )
+                    .as_bytes(),
+                );
+            }
+            out.extend_from_slice(path.as_bytes());
+            out.push(if a.contains(&"-z") { 0 } else { b'\n' });
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary a13ebe6ed3414b1d9afac570c0556dcf404d0eaef5443ab6c7e54effb4a5da18 Apply index_action to the on-disk fixture index and decode gitlink cache records.
+    fn update_index(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let args: Vec<_> = a[1..].iter().filter(|v| **v != "--").copied().collect();
+        use super::IndexAction;
+        let arg = super::at(&args, 1);
+        match super::index_action(args.len(), super::at(&args, 0), arg) {
+            IndexAction::Remove => {
+                repo.index.remove(arg);
+            }
+            IndexAction::Flag(flag) => {
+                repo.flags.insert(arg.into(), flag.into());
+            }
+            IndexAction::Executable => {
+                repo.index
+                    .get_mut(arg)
+                    .ok_or("missing fixture index path")?
+                    .mode = "100755".into()
+            }
+            IndexAction::Add => {
+                let parts: Vec<_> = args[2].split(',').collect();
+                if parts.len() != 3 || parts[0] != "160000" {
+                    return Err("unsupported fixture cacheinfo".into());
+                }
+                repo.index.insert(
+                    parts[2].into(),
+                    Entry {
+                        mode: parts[0].into(),
+                        oid: parts[1].into(),
+                    },
+                );
+            }
+            IndexAction::Invalid => return Err(format!("unsupported update-index {a:?}")),
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary f35fb6b1bad0eeed04488e74103fd0c5478d926c73c3159495a23f9f9f937775 Apply ref_effect only after ref_update_target and ref_compare_allows read the current ref.
+    fn update_ref(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let args: Vec<_> = a[1..]
+            .iter()
+            .filter(|v| **v != "--no-deref")
+            .copied()
+            .collect();
+        let delete = args.first() == Some(&"-d");
+        let at = usize::from(delete);
+        let selected = *args.get(at).ok_or("missing update-ref name")?;
+        let name = super::ref_update_target(selected, &repo.branch, a.contains(&"--no-deref"));
+        let current = if name == "HEAD" {
+            repo.head.as_str()
+        } else {
+            repo.refs.get(name).map(String::as_str).unwrap_or("")
+        };
+        let expected = args.get(at + if delete { 1 } else { 2 }).copied();
+        let effect = super::ref_effect(
+            name,
+            &repo.branch,
+            delete,
+            super::ref_compare_allows(current.as_bytes(), expected.map(str::as_bytes)),
+        )?;
+        match effect {
+            None => {
+                repo.refs.remove(name);
+                let _ = fs::remove_file(common(root).join(name));
+            }
+            Some(update_head) => {
+                let oid = resolve(repo, args.get(at + 1).ok_or("missing update-ref object")?);
+                tree(repo, &oid)?;
+                repo.symbolic.remove(name);
+                repo.refs.insert(name.into(), oid.clone());
+                if update_head {
+                    repo.head = oid;
+                }
+            }
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 6ef5b93c99724933a1f2e0a02c8c9c7a405a9bc7df7e4736a2caaa4c3b549b56 Persist the index, branch and checkout effects selected by reset_effect.
+    fn reset(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let (hard, update_index) = super::reset_effect(a[1]);
+        if hard {
+            checkout(root, repo, a[2])?;
+        } else {
+            if update_index {
+                repo.index = tree(repo, a[2])?.clone();
+            }
+            repo.head = resolve(repo, a[2]);
+        }
+        if !repo.branch.is_empty() {
+            repo.refs.insert(repo.branch.clone(), repo.head.clone());
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 3aa28aad9b40451aeedb2e65edc12f16b53a98b813ad9f7471ad362e6e60f1a6 Materialize checkout_action and attach_branch results, dropping the native lock before the hook.
+    fn checkout_branch(
+        root: &Path,
+        repo: &mut Repository,
+        a: &[&str],
+        command_lock: fs::File,
+    ) -> Result<Vec<u8>, String> {
+        let args: Vec<_> = a[1..].iter().filter(|v| **v != "-q").copied().collect();
+        use super::CheckoutAction;
+        match super::checkout_action(super::at(&args, 0), args.iter().position(|v| *v == "--")) {
+            CheckoutAction::Orphan => {
+                repo.branch = format!("refs/heads/{}", args.get(1).ok_or("missing orphan name")?);
+                repo.head.clear();
+                save(root, repo)?;
+            }
+            CheckoutAction::Paths(at) => {
+                let revision = args
+                    .first()
+                    .filter(|s| **s != "--")
+                    .copied()
+                    .unwrap_or("HEAD");
+                let snap = tree(repo, revision)?.clone();
+                for path in &args[at + 1..] {
+                    let e = snap.get(*path).ok_or("missing checkout fixture path")?;
+                    fs::write(
+                        root.join(path),
+                        fs::read(common(root).join("objects").join(&e.oid))
+                            .map_err(|e| e.to_string())?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    repo.index.insert((*path).into(), e.clone());
+                }
+                save(root, repo)?;
+            }
+            CheckoutAction::Switch => {
+                let new = args
+                    .iter()
+                    .position(|v| matches!(*v, "-b" | "-B" | "-qb" | "-c"));
+                let (revision, branch) = if let Some(at) = new {
+                    let name = args.get(at + 1).ok_or("missing branch")?;
+                    (
+                        args.get(at + 2).copied().unwrap_or("HEAD"),
+                        format!("refs/heads/{name}"),
+                    )
+                } else {
+                    let revision = args
+                        .iter()
+                        .find(|v| !v.starts_with('-'))
+                        .copied()
+                        .unwrap_or("HEAD");
+                    let branch = format!("refs/heads/{revision}");
+                    (
+                        revision,
+                        if super::attach_branch(
+                            args.contains(&"--detach"),
+                            repo.refs.contains_key(&branch),
+                        ) {
+                            branch
+                        } else {
+                            String::new()
+                        },
+                    )
+                };
+                let oid = resolve(repo, revision);
+                checkout(root, repo, &oid)?;
+                repo.branch = branch;
+                if !repo.branch.is_empty() {
+                    repo.refs.insert(repo.branch.clone(), oid);
+                }
+                save(root, repo)?;
+                drop(command_lock);
+                run_hook(root)?;
+            }
+        }
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 831887e69622d04e25e13605554952c6c34885ef352a077555b7e9691066ad19 Read files and index entries for status_tracked and status_untracked and write porcelain records.
+    fn status(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let empty = Tree::new();
+        let snapshot = if repo.head.is_empty() {
+            &empty
+        } else {
+            tree(repo, "HEAD")?
+        };
+        let report_ignored = a.contains(&"--ignored");
+        let terminator = super::status_terminator(a.contains(&"-z"));
+        let mut files = Vec::new();
+        walk(root, root, &mut files, !report_ignored).map_err(|e| e.to_string())?;
+        let mut write_record = |(first, second), path: &str| {
+            out.extend_from_slice(&[first, second]);
+            out.push(b' ');
+            out.extend_from_slice(path.as_bytes());
+            out.push(terminator);
+        };
+        let core_filemode = repo.config.get("core.filemode").map(String::as_str);
+        let paths: std::collections::BTreeSet<_> =
+            snapshot.keys().chain(repo.index.keys()).cloned().collect();
+        for path in paths {
+            let actual = match entry(root, &path, repo.width) {
+                Ok((actual, _)) => Some(actual),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::IsADirectory
+                    ) =>
+                {
+                    None
+                }
+                Err(error) => {
+                    return Err(traversal_error(&root.join(&path), error).to_string());
+                }
+            };
+            if let Some(status) = super::status_tracked(
+                snapshot.get(&path).map(Entry::fields),
+                repo.index.get(&path).map(Entry::fields),
+                actual.as_ref().map(Entry::fields),
+                core_filemode,
+            ) {
+                write_record(status, &path);
+            }
+        }
+        for path in files {
+            let tracked = snapshot.contains_key(&path) || repo.index.contains_key(&path);
+            // The default walk already pruned ignored paths before opening them.
+            let matched_ignore = !tracked && report_ignored && ignored(root, &path);
+            if let Some(status) = super::status_untracked(tracked, matched_ignore, report_ignored) {
+                write_record(status, &path);
+            }
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary ca3a6e6aafeaab75cd1cb5a3cc049783117d39554a075f2ce668a4c539a744fb Decode fixture patch bytes and apply apply_change outcomes to objects, index and unmerged records.
+    fn apply_patch(root: &Path, repo: &mut Repository, input: &[u8]) -> Result<Vec<u8>, String> {
+        // Opaque command-boundary fixture data, produced by this same
+        // mock's diff. Production forwards these original bytes unchanged.
+        let patch: Vec<(String, Option<Entry>, Option<Entry>, Vec<u8>)> =
+            serde_json::from_slice(input).map_err(|e| e.to_string())?;
+        let mut conflicts = BTreeSet::new();
+        for (path, base, next, bytes) in patch {
+            let ours = repo.index.get(&path);
+            if !super::apply_change(ours == base.as_ref(), ours == next.as_ref()) {
+                conflicts.insert(path);
+                continue;
+            }
+            match next {
+                Some(next) => {
+                    fs::write(common(root).join("objects").join(&next.oid), bytes)
+                        .map_err(|e| e.to_string())?;
+                    materialize(root, &path, &next)?;
+                    repo.index.insert(path, next);
+                }
+                None => {
+                    if fs::symlink_metadata(root.join(&path)).is_ok() {
+                        fs::remove_file(root.join(&path)).map_err(|e| e.to_string())?;
+                    }
+                    repo.index.remove(&path);
+                }
+            }
+        }
+        repo.unmerged = conflicts;
+        save(root, repo)?;
+        if !repo.unmerged.is_empty() {
+            return Err("fixture apply conflict".into());
+        }
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 496f9a3e8198cb44330dd41ca71c92d07df8bb37dab590b7ae6a4034c15ec3e5 Read or store symbolic_action results as native ref files and repository records.
+    fn symbolic_ref(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let args: Vec<_> = a[1..]
+            .iter()
+            .filter(|v| **v != "--quiet" && **v != "--short")
+            .copied()
+            .collect();
+        use super::SymbolicRef;
+        let reference = super::at(&args, 0);
+        match super::symbolic_action(args.len(), reference, !repo.branch.is_empty()) {
+            SymbolicRef::ReadHead => {
+                out = format!(
+                    "{}\n",
+                    if a.contains(&"--short") {
+                        repo.branch.trim_start_matches("refs/heads/")
+                    } else {
+                        &repo.branch
+                    }
+                )
+                .into_bytes()
+            }
+            SymbolicRef::SetHead => {
+                let reference = &args[1];
+                repo.branch = (*reference).into();
+                repo.head = resolve(repo, reference);
+                save(root, repo)?;
+            }
+            SymbolicRef::Read => {
+                let path = common(root).join(reference);
+                let bytes = fs::read_to_string(path).map_err(|_| "not a symbolic fixture ref")?;
+                let target = bytes
+                    .trim()
+                    .strip_prefix("ref: ")
+                    .ok_or("not a symbolic fixture ref")?;
+                out = format!("{target}\n").into_bytes();
+            }
+            SymbolicRef::Set => {
+                let target = args[1];
+                repo.symbolic.insert(reference.into(), target.into());
+                repo.refs.insert(reference.into(), resolve(repo, target));
+                let path = common(root).join(reference);
+                fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+                fs::write(path, format!("ref: {target}\n")).map_err(|e| e.to_string())?;
+                save(root, repo)?;
+            }
+            SymbolicRef::Invalid => return Err(format!("unhandled symbolic-ref {a:?}")),
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 5e354d51f16fe525d4615665f591b383e6b04820ea115fc4958d03dd3d1781cb Persist branch_action changes to refs and the current HEAD or print the branch.
+    fn branch(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        use super::BranchAction;
+        let args: Vec<_> = a[1..]
+            .iter()
+            .filter(|v| !v.starts_with('-'))
+            .copied()
+            .collect();
+        match super::branch_action(
+            a.len(),
+            super::at(a, 1),
+            a.iter().any(|v| matches!(*v, "-d" | "-D" | "--delete")),
+            a.contains(&"-m") || a.contains(&"-M"),
+        ) {
+            BranchAction::Show => {
+                return Ok(
+                    format!("{}\n", repo.branch.trim_start_matches("refs/heads/")).into_bytes(),
+                );
+            }
+            BranchAction::Delete => {
+                for name in args {
+                    let name = format!("refs/heads/{name}");
+                    repo.refs.remove(&name);
+                    let _ = fs::remove_file(common(root).join(name));
+                }
+            }
+            BranchAction::Rename => {
+                let (old, new) = match args.as_slice() {
+                    [new] => (
+                        repo.branch.trim_start_matches("refs/heads/").to_owned(),
+                        *new,
+                    ),
+                    [old, new] => ((*old).into(), *new),
+                    _ => return Err("unsupported branch rename".into()),
+                };
+                let old = format!("refs/heads/{old}");
+                let new = format!("refs/heads/{new}");
+                let oid = repo.refs.remove(&old).ok_or("missing branch")?;
+                let _ = fs::remove_file(common(root).join(&old));
+                repo.refs.insert(new.clone(), oid);
+                if repo.branch == old {
+                    repo.branch = new;
+                }
+            }
+            BranchAction::Create => {
+                let name = args.first().ok_or("missing branch")?;
+                let oid = resolve(repo, args.get(1).copied().unwrap_or("HEAD"));
+                tree(repo, &oid)?;
+                repo.refs.insert(format!("refs/heads/{name}"), oid);
+            }
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 43d68150ff0297bc10d573c922b3e18e481955d92deeebcc4f17595a1ae6a7b5 Format native ref and symref records selected by visible_ref.
+    fn show_refs(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let selected = a.iter().find(|v| v.starts_with("refs/"));
+        for (name, oid) in &repo.refs {
+            if !super::visible_ref(
+                a[0] == "for-each-ref",
+                oid.is_empty(),
+                repo.symbolic
+                    .get(name)
+                    .is_some_and(|target| !repo.refs.contains_key(target)),
+                selected.is_some(),
+                selected.is_some_and(|p| name == *p),
+                selected.is_some_and(|p| name.starts_with(*p)),
+            ) {
+                continue;
+            }
+            let line = if a.contains(&"--format=%(refname)") {
+                format!("{name}\n")
+            } else if a.contains(&"--format=%(refname) %(objectname) %(symref)") {
+                format!(
+                    "{name} {oid} {}\n",
+                    repo.symbolic.get(name).map(String::as_str).unwrap_or("")
+                )
+            } else if a.contains(&"--hash") {
+                format!("{oid}\n")
+            } else {
+                format!(
+                    "{oid} {}{name}\n",
+                    if a[0] == "for-each-ref" {
+                        "commit\t"
+                    } else {
+                        ""
+                    }
+                )
+            };
+            out.extend_from_slice(line.as_bytes());
+        }
+        if out.is_empty() && a[0] == "show-ref" {
+            return Err("missing fixture reference".into());
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 1ba9d436e987ce5b384ee74a79bb728633be87ba364cfd0bfd0996b017ab50fd Read and persist configured URLs selected by remote_action.
+    fn remote_command(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        use super::RemoteAction;
+        match super::remote_action(a.len(), super::at(a, 1), super::at(a, 2), super::at(a, 3)) {
+            RemoteAction::Set => {
+                let (name, url) = (&a[2], &a[3]);
+                repo.remotes.insert((*name).into(), (*url).into());
+                save(root, repo)?;
+            }
+            RemoteAction::Read => {
+                let name = &a[2];
+                out = format!("{}\n", repo.remotes.get(*name).ok_or("missing remote")?).into_bytes()
+            }
+            RemoteAction::PushUrls => {
+                let name = &a[4];
+                let key = format!("remote.{name}.pushurl");
+                let primary = repo.remotes.get(*name).ok_or("missing remote")?;
+                out = if let Some(extra) = repo.config.get(&key) {
+                    format!("{primary}\n{extra}\n")
+                } else {
+                    format!("{primary}\n")
+                }
+                .into_bytes();
+            }
+            RemoteAction::Invalid => return Err(format!("unhandled remote {a:?}")),
+        }
+        Ok(out)
+    }
+
+    // verus-boundary bea3b34cf9d809b0b2e38fbe8bb997c657aba27ed81a1d155192cf21893bb1b6 Read the remote fixture on disk and render matching refs and symbolic targets.
+    fn ls_remote(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let args: Vec<_> = a[1..]
+            .iter()
+            .filter(|v| !v.starts_with('-'))
+            .copied()
+            .collect();
+        let other = load(&remote(repo, args.first().ok_or("missing remote")?))?;
+        for (name, oid) in &other.refs {
+            if args.len() == 1
+                || args[1..]
+                    .iter()
+                    .any(|selected| name == *selected || name.ends_with(&format!("/{selected}")))
+            {
+                if a.contains(&"--symref") {
+                    if let Some(target) = other.symbolic.get(name) {
+                        out.extend_from_slice(format!("ref: {target}\t{name}\n").as_bytes());
+                    }
+                }
+                out.extend_from_slice(format!("{oid}\t{name}\n").as_bytes());
+            }
+        }
+        if out.is_empty() && a.contains(&"--exit-code") {
+            return Err("missing remote fixture reference".into());
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary ca3b9d8186702ad9342c3fbd99c36e695d8db3841fce84509a2ce8dfb00fbf65 Copy fetch_object_destination files from walk_history, persist fetch_shallow_effect and apply lease_allows and push_effect before updating refs.
+    fn transfer(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let args: Vec<_> = a[1..]
+            .iter()
+            .filter(|v| !v.starts_with('-'))
+            .copied()
+            .collect();
+        let name = args.first().ok_or("missing remote")?;
+        let path = remote(repo, name);
+        if a[0] == "fetch" {
+            let other =
+                load(&path).map_err(|e| format!("unhandled Git fixture command: {a:?}; {e}"))?;
+            let spec = args
+                .get(1)
+                .copied()
+                .unwrap_or("dev")
+                .trim_start_matches('+');
+            let (from, to) = spec.split_once(':').unwrap_or((spec, "FETCH_HEAD"));
+            let oid = resolve(&other, from);
+            tree(&other, &oid)?;
+            let depth = a
+                .iter()
+                .find_map(|v| v.strip_prefix("--depth="))
+                .map(|v| v.parse::<usize>().map_err(|e| e.to_string()))
+                .transpose()?;
+            if !super::valid_depth(depth) {
+                return Err("fixture fetch depth must be positive".into());
+            }
+            let (retained, mut boundary, _) =
+                super::walk_history(&other.parents, &oid, depth, None);
+            let source_objects = common(&path).join("objects");
+            let target_objects = common(root).join("objects");
+            let mut imported = BTreeSet::<String>::new();
+            for current in retained {
+                let snapshot = tree(&other, &current)?.clone();
+                let tree_oid = hash("tree", &serde_json::to_vec(&snapshot).unwrap(), repo.width);
+                for object in std::iter::once(&current)
+                    .chain(std::iter::once(&tree_oid))
+                    .chain(snapshot.values().map(|entry| &entry.oid))
+                {
+                    let observed = if imported.insert(object.clone()) {
+                        let target = target_objects.join(object);
+                        let exists = target.try_exists().map_err(|e| e.to_string())?;
+                        Some((target, exists))
+                    } else {
+                        None
+                    };
+                    if let Some(target) = fetch_object_destination(observed) {
+                        fs::copy(source_objects.join(object), target).map_err(|e| e.to_string())?;
+                    }
+                }
+                repo.trees.insert(tree_oid, snapshot.clone());
+                repo.commits.insert(current.clone(), snapshot);
+                repo.parents.insert(
+                    current.clone(),
+                    other.parents.get(&current).cloned().unwrap_or_default(),
+                );
+            }
+            repo.refs.insert(to.into(), oid.clone());
+            if to == "FETCH_HEAD" {
+                repo.refs.insert(
+                    format!(
+                        "refs/remotes/{name}/{}",
+                        from.trim_start_matches("refs/heads/")
+                    ),
+                    oid.clone(),
+                );
+            }
+            fs::write(common(root).join("FETCH_HEAD"), format!("{oid}\n"))
+                .map_err(|e| e.to_string())?;
+            let (clear_boundary, write_boundary) = fetch_shallow_effect(
+                a.contains(&"--unshallow"),
+                depth.is_some(),
+                boundary.is_empty(),
+            );
+            if clear_boundary {
+                let _ = fs::remove_file(common(root).join("shallow"));
+            }
+            if write_boundary {
+                let previous = fs::read_to_string(common(root).join("shallow")).unwrap_or_default();
+                boundary.extend(previous.lines().map(str::to_owned));
+                fs::write(
+                    common(root).join("shallow"),
+                    boundary
+                        .into_iter()
+                        .map(|v| format!("{v}\n"))
+                        .collect::<String>(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            save(root, repo)?;
+        } else {
+            let mut other = load(&path)?;
+            import(&path, &mut other, root)?;
+            for spec in &args[1..] {
+                let (from, to) = spec.split_once(':').unwrap_or((spec, spec));
+                let to = if to.starts_with("refs/") {
+                    to.into()
+                } else {
+                    format!("refs/heads/{to}")
+                };
+                for lease in a
+                    .iter()
+                    .filter_map(|v| v.strip_prefix("--force-with-lease="))
+                {
+                    let (reference, expected) =
+                        lease.split_once(':').ok_or("missing fixture lease")?;
+                    if !super::lease_allows(
+                        reference,
+                        &to,
+                        other.refs.get(reference).map(String::as_str).unwrap_or(""),
+                        expected,
+                    ) {
+                        use std::io::Write;
+                        io::stdout()
+                            .write_all(b"! [rejected] (stale info)\n")
+                            .map_err(|e| e.to_string())?;
+                        return Err("fixture remote lease rejected".into());
+                    }
+                }
+                let effect = super::push_effect(
+                    from.is_empty(),
+                    a.contains(&"--delete"),
+                    spec.starts_with('+'),
+                    a.contains(&"--force") || a.contains(&"-f"),
+                    a.iter().any(|arg| arg.starts_with("--force-with-lease=")),
+                );
+                let Some(forced) = effect else {
+                    other.refs.remove(&to);
+                    let _ = fs::remove_file(common(&path).join(&to));
+                    continue;
+                };
+                {
+                    let from = from.trim_start_matches('+');
+                    let oid = resolve(repo, from);
+                    tree(repo, &oid)?;
+                    let previous = super::push_tip_to_check(forced, other.refs.get(&to));
+                    let ancestry = previous.map(|old| ancestor(&other, old, &oid));
+                    if !super::push_accepts_ancestry(ancestry) {
+                        return Err("fixture remote non-fast-forward rejected".into());
+                    }
+                    other.refs.insert(to.clone(), oid.clone());
+                    repo.refs.insert(
+                        format!(
+                            "refs/remotes/{name}/{}",
+                            to.trim_start_matches("refs/heads/")
+                        ),
+                        oid.clone(),
+                    );
+                    if other.branch == to {
+                        other.head = oid;
+                    }
+                }
+            }
+            save(&path, &other)?;
+            save(root, repo)?;
+        }
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 1fc539e7c953cc839c079842a0547148025364d89899ab67b68df09c728b71f6 Resolve fixture commits and render the ordered tips left by walk_history ancestry comparisons.
+    fn independent(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let commits: BTreeSet<_> = a[2..].iter().map(|oid| resolve(repo, oid)).collect();
+        for commit in &commits {
+            tree(repo, commit)?;
+        }
+        for commit in &commits {
+            if !commits
+                .iter()
+                .any(|other| other != commit && ancestor(repo, commit, other))
+            {
+                out.extend_from_slice(commit.as_bytes());
+                out.push(b'\n');
+            }
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary a2dd8806ae5d85358310b8879455b1e0aea6a6c08a4d8ccc2cbffd1396307398 Read shallow records, enumerate revision_parents in output order and format fixture history.
+    fn rev_list(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        let shallow: std::collections::BTreeSet<_> =
+            fs::read_to_string(common(root).join("shallow"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        let revision = a.last().ok_or("missing revision")?;
+        let selected = revision
+            .split_once("..")
+            .map(|(_, head)| head)
+            .unwrap_or(revision);
+        let oid = resolve(repo, selected);
+        tree(repo, &oid)?;
+        let excluded = revision.split_once("..").map(|(base, _)| base);
+        let mut pending = vec![oid];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut selected = Vec::new();
+        while let Some(next) = pending.pop() {
+            if excluded.is_some_and(|base| ancestor(repo, &next, base))
+                || !seen.insert(next.clone())
+            {
+                continue;
+            }
+            selected.push(next.clone());
+            if let Some(parents) =
+                revision_parents(shallow.contains(&next), repo.parents.get(&next))
+            {
+                pending.extend(parents.iter().rev().cloned());
+            }
+        }
+        if a.contains(&"--count") {
+            return Ok(format!("{}\n", selected.len()).into_bytes());
+        }
+        let limit = if a.contains(&"-1") {
+            1
+        } else if let Some(pair) = a.windows(2).find(|pair| pair[0] == "-n") {
+            pair[1]
+                .parse::<usize>()
+                .map_err(|_| "invalid fixture revision limit")?
+        } else {
+            usize::MAX
+        };
+        for oid in selected.into_iter().take(limit) {
+            out.extend_from_slice(oid.as_bytes());
+            if a.contains(&"--parents") {
+                for parent in revision_parents(shallow.contains(&oid), repo.parents.get(&oid))
+                    .into_iter()
+                    .flatten()
+                {
+                    out.extend_from_slice(format!(" {parent}").as_bytes());
+                }
+            }
+            out.push(b'\n');
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 19ee842f684847e708d8bf0af4741a31775c997935b210434edabe40bffd6ead Materialize the merge_fast_forward outcome or persist a two-parent snapshot.
+    fn merge(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let head = resolve(repo, a.last().ok_or("missing merge head")?);
+        let ancestry = a
+            .contains(&"--ff-only")
+            .then(|| ancestor(repo, &repo.head, &head));
+        let oid = if super::merge_fast_forward(ancestry)? {
+            head
+        } else {
+            let mut snapshot = tree(repo, "HEAD")?.clone();
+            snapshot.extend(tree(repo, &head)?.clone());
+            let parents = vec![repo.head.clone(), head];
+            commit(root, repo, snapshot, parents)?
+        };
+        checkout(root, repo, &oid)?;
+        if !repo.branch.is_empty() {
+            repo.refs.insert(repo.branch.clone(), oid);
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary 3b0608e9b0850de108bc0f520cb2e606b77e5cd80cb7fe673c7bac68b76a637c Serialize the index to object storage and report unmerged records.
+    fn write_tree(root: &Path, repo: &mut Repository) -> Result<Vec<u8>, String> {
+        if !repo.unmerged.is_empty() {
+            return Err("fixture index has unmerged entries".into());
+        }
+        let bytes = serde_json::to_vec(&repo.index).unwrap();
+        let oid = hash("tree", &bytes, repo.width);
+        repo.trees.insert(oid.clone(), repo.index.clone());
+        fs::write(common(root).join("objects").join(&oid), bytes).map_err(|e| e.to_string())?;
+        save(root, repo)?;
+        let out = format!("{oid}\n").into_bytes();
+
+        Ok(out)
+    }
+
+    // verus-boundary 6025931db4d6126c71e11a5e49864feb3dd8de959a2c9765ab7209687bdfb143 Load snapshots for read_tree_mode and persist merge_entry results and conflicts.
+    fn read_tree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let get = |name: &str| {
+            repo.trees
+                .get(name)
+                .or_else(|| repo.commits.get(&resolve(repo, name)))
+                .cloned()
+                .ok_or_else(|| format!("missing fixture tree {name}"))
+        };
+        match super::read_tree_mode(a.len(), super::at(a, 1)) {
+            Some(false) => {
+                repo.index = get(a[1])?;
+                repo.unmerged.clear();
+            }
+            Some(true) => {
+                let (base, ours, theirs) = (a[2], a[3], a[4]);
+                let base = get(base)?;
+                let ours = get(ours)?;
+                let theirs = get(theirs)?;
+                let paths: std::collections::BTreeSet<_> = base
+                    .keys()
+                    .chain(ours.keys())
+                    .chain(theirs.keys())
+                    .cloned()
+                    .collect();
+                let mut index = Tree::new();
+                let mut unmerged = BTreeSet::new();
+                for path in paths {
+                    let (b, o, t) = (base.get(&path), ours.get(&path), theirs.get(&path));
+                    let (selected, conflict) = super::merge_entry(o, t, o == t, o == b, t == b);
+                    if conflict {
+                        unmerged.insert(path.clone());
+                    }
+                    if let Some(entry) = selected {
+                        index.insert(path, entry.clone());
+                    }
+                }
+                repo.index = index;
+                repo.unmerged = unmerged;
+            }
+            None => return Err(format!("unhandled fixture read-tree {a:?}")),
+        }
+        save(root, repo)?;
+
+        Ok(Vec::new())
+    }
+
+    // verus-boundary b2359a7550f385b334e880246f580ea8b78a23aad774e889f20144fec953e2be Read working files and tree records to emit names or serialized binary patch bytes.
+    fn diff(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        if a.len() == 9
+            && a[1..8]
+                == [
+                    "--cached",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "--diff-filter=D",
+                    "--",
+                ]
+        {
+            let empty = Tree::new();
+            let before = if repo.head.is_empty() {
+                &empty
+            } else {
+                tree(repo, "HEAD")?
+            };
+            for path in before.keys() {
+                if !repo.index.contains_key(path)
+                    && super::literal_path(path.as_bytes(), a[8].as_bytes())
+                {
+                    out.extend_from_slice(path.as_bytes());
+                    out.push(0);
+                }
+            }
+            return Ok(out);
+        }
+        let stop = a.iter().position(|v| *v == "--").unwrap_or(a.len());
+        let revisions: Vec<_> = a[1..stop]
+            .iter()
+            .filter(|v| !v.starts_with('-'))
+            .copied()
+            .collect();
+        if revisions.is_empty() {
+            out = changed_paths(root, repo, tree(repo, "HEAD")?, a.contains(&"--cached"))?
+                .into_bytes();
+        } else {
+            let get = |name: &str| {
+                repo.trees
+                    .get(name)
+                    .or_else(|| repo.commits.get(&resolve(repo, name)))
+                    .ok_or_else(|| format!("missing fixture tree {name}"))
+            };
+            let before = get(revisions[0])?;
+            let after = if revisions.len() == 2 {
+                get(revisions[1])?
+            } else if a.contains(&"--cached") {
+                &repo.index
+            } else {
+                return Err(format!("unsupported fixture diff {a:?}"));
+            };
+            let mut patch = Vec::new();
+            for path in before
+                .keys()
+                .chain(after.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if before.get(path) == after.get(path)
+                    || (stop < a.len() - 1 && !a[stop + 1..].contains(&path.as_str()))
+                {
+                    continue;
+                }
+                if a.contains(&"--binary") {
+                    let bytes = after
+                        .get(path)
+                        .map(|e| fs::read(common(root).join("objects").join(&e.oid)))
+                        .transpose()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or_default();
+                    patch.push((
+                        path.clone(),
+                        before.get(path).cloned(),
+                        after.get(path).cloned(),
+                        bytes,
+                    ));
+                } else if a.contains(&"--name-only") {
+                    out.extend_from_slice(path.as_bytes());
+                    out.push(if a.contains(&"-z") { 0 } else { b'\n' });
+                } else {
+                    return Err(format!("unsupported fixture diff {a:?}"));
+                }
+            }
+            if !patch.is_empty() {
+                out = serde_json::to_vec(&patch).map_err(|e| e.to_string())?;
+            }
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 7f936f19064897aa3d5a1bc946ca162f62b8bf0e9fd18844925479aa2f2e20eb Decode the stored reflog for valid_reflog queries and render entries newest first.
+    fn reflog(root: &Path, a: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+
+        if !super::valid_reflog(a) {
+            return Err(format!("unhandled fixture reflog {a:?}"));
+        }
+        let bytes =
+            fs::read(metadata(root).join("fixture-reflog.json")).map_err(|e| e.to_string())?;
+        let entries: Vec<String> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        for oid in entries.iter().rev() {
+            out.extend_from_slice(format!("{oid}\n").as_bytes());
+        }
+
+        Ok(out)
+    }
+
+    // verus-boundary 070b4f6c1a933747568d04558dc2df3c0c8d6230cab609ab0d139c1064675d19 Read host argv and pass it to the fixture dispatcher.
     pub fn main() {
         dispatch(&std::env::args().skip(1).collect::<Vec<_>>());
     }
 
+    // verus-boundary c3af12598e4d5057acbc7483e2c3e0202879ada9e2a4606f2d109b7060bfd459 Connect reads_input and model_error_exit to native stdin, stdout, stderr and process exit.
     pub fn dispatch(args: &[String]) {
         use std::io::Write;
 
         let mut input = Vec::new();
         if args
             .iter()
-            .any(|s| s.starts_with("--batch") || s == "--pathspec-from-file=-" || s == "apply")
+            .any(|s| super::reads_input(s, s.starts_with("--batch")))
         {
             io::stdin().read_to_end(&mut input).unwrap();
         }
@@ -2063,6 +3611,7 @@ mod runtime {
 
     // The model only supplies interfaces used by the registered snapshot, event,
     // source-custody and lifecycle cases. It never discovers or executes Git.
+    // verus-boundary 194f7b87f9189d1a35569bef7382ffbdba6c36bde25f4c5960fcb37057a86afd Run the fixture checkout hook with native permissions, file descriptors and exit status.
     fn run_hook(root: &Path) -> Result<(), String> {
         let path = common(root).join("hooks/post-checkout");
         if path.is_file()
@@ -2097,29 +3646,27 @@ mod runtime {
         }
         Ok(())
     }
+    // verus-boundary 4cd705bf67a7c7fd6b2774782c9e4c286661c3b658df5a70732547bc4689a117 Resolve both repository names and pass the deserialized parent map to walk_history.
     fn ancestor(repo: &Repository, base: &str, head: &str) -> bool {
-        let base = resolve(repo, base);
-        let mut pending = vec![resolve(repo, head)];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(oid) = pending.pop() {
-            if oid == base {
-                return true;
-            }
-            if seen.insert(oid.clone()) {
-                pending.extend(repo.parents.get(&oid).into_iter().flatten().cloned());
-            }
-        }
-        false
+        super::walk_history(
+            &repo.parents,
+            &resolve(repo, head),
+            None,
+            Some(&resolve(repo, base)),
+        )
+        .2
     }
+    // verus-boundary 5754fa4cfdddb5d5d7412f1d396574368d55ab6880b705840bbd405079323bb8 Apply operation results to native files, tags, refs or the selected command adapter.
     fn extra(
+        operation: super::Operation,
         root: &Path,
         repo: &mut Repository,
         a: &[&str],
         input: &[u8],
     ) -> Result<Vec<u8>, String> {
-        let mut out = Vec::new();
-        match a[0] {
-            "tag" if a.len() == 6 && a[1] == "-a" && a[3] == "-m" => {
+        use super::Operation;
+        match operation {
+            Operation::Tag => {
                 let target = resolve(repo, a[5]);
                 tree(repo, &target)?;
                 let bytes = format!("object {target}\ntype commit\ntag {}\n\n{}\n", a[2], a[4]);
@@ -2130,541 +3677,35 @@ mod runtime {
                 repo.refs.insert(format!("refs/tags/{}", a[2]), oid);
                 save(root, repo)?;
             }
-            "apply" if a == ["apply", "--3way", "--index", "--binary", "-"] => {
-                // Opaque command-boundary fixture data, produced by this same
-                // mock's diff. Production forwards these original bytes unchanged.
-                let patch: Vec<(String, Option<Entry>, Option<Entry>, Vec<u8>)> =
-                    serde_json::from_slice(input).map_err(|e| e.to_string())?;
-                let mut conflicts = BTreeSet::new();
-                for (path, base, next, bytes) in patch {
-                    let ours = repo.index.get(&path);
-                    if ours != base.as_ref() && ours != next.as_ref() {
-                        conflicts.insert(path);
-                        continue;
-                    }
-                    match next {
-                        Some(next) => {
-                            fs::write(common(root).join("objects").join(&next.oid), bytes)
-                                .map_err(|e| e.to_string())?;
-                            materialize(root, &path, &next)?;
-                            repo.index.insert(path, next);
-                        }
-                        None => {
-                            if fs::symlink_metadata(root.join(&path)).is_ok() {
-                                fs::remove_file(root.join(&path)).map_err(|e| e.to_string())?;
-                            }
-                            repo.index.remove(&path);
-                        }
-                    }
-                }
-                repo.unmerged = conflicts;
-                save(root, repo)?;
-                if !repo.unmerged.is_empty() {
-                    return Err("fixture apply conflict".into());
-                }
-            }
-            "symbolic-ref" => {
-                let args: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|v| **v != "--quiet" && **v != "--short")
-                    .copied()
-                    .collect();
-                match args.as_slice() {
-                    ["HEAD"] if !repo.branch.is_empty() => {
-                        out = format!(
-                            "{}\n",
-                            if a.contains(&"--short") {
-                                repo.branch.trim_start_matches("refs/heads/")
-                            } else {
-                                &repo.branch
-                            }
-                        )
-                        .into_bytes()
-                    }
-                    ["HEAD", reference] => {
-                        repo.branch = (*reference).into();
-                        repo.head = resolve(repo, reference);
-                        save(root, repo)?;
-                    }
-                    [reference] => {
-                        let path = common(root).join(reference);
-                        let bytes =
-                            fs::read_to_string(path).map_err(|_| "not a symbolic fixture ref")?;
-                        let target = bytes
-                            .trim()
-                            .strip_prefix("ref: ")
-                            .ok_or("not a symbolic fixture ref")?;
-                        out = format!("{target}\n").into_bytes();
-                    }
-                    [reference, target] => {
-                        repo.symbolic.insert((*reference).into(), (*target).into());
-                        repo.refs.insert((*reference).into(), resolve(repo, target));
-                        let path = common(root).join(reference);
-                        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-                        fs::write(path, format!("ref: {target}\n")).map_err(|e| e.to_string())?;
-                        save(root, repo)?;
-                    }
-                    _ => return Err(format!("unhandled symbolic-ref {a:?}")),
-                }
-            }
-            "branch" => {
-                if a == ["branch", "--show-current"] {
-                    return Ok(
-                        format!("{}\n", repo.branch.trim_start_matches("refs/heads/")).into_bytes(),
-                    );
-                }
-                let args: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|v| !v.starts_with('-'))
-                    .copied()
-                    .collect();
-                if a.iter().any(|v| matches!(*v, "-d" | "-D" | "--delete")) {
-                    for name in args {
-                        let name = format!("refs/heads/{name}");
-                        repo.refs.remove(&name);
-                        let _ = fs::remove_file(common(root).join(name));
-                    }
-                } else if a.contains(&"-m") || a.contains(&"-M") {
-                    let (old, new) = match args.as_slice() {
-                        [new] => (
-                            repo.branch.trim_start_matches("refs/heads/").to_owned(),
-                            *new,
-                        ),
-                        [old, new] => ((*old).into(), *new),
-                        _ => return Err("unsupported branch rename".into()),
-                    };
-                    let old = format!("refs/heads/{old}");
-                    let new = format!("refs/heads/{new}");
-                    let oid = repo.refs.remove(&old).ok_or("missing branch")?;
-                    let _ = fs::remove_file(common(root).join(&old));
-                    repo.refs.insert(new.clone(), oid);
-                    if repo.branch == old {
-                        repo.branch = new;
-                    }
-                } else {
-                    let name = args.first().ok_or("missing branch")?;
-                    let oid = resolve(repo, args.get(1).copied().unwrap_or("HEAD"));
-                    tree(repo, &oid)?;
-                    repo.refs.insert(format!("refs/heads/{name}"), oid);
-                }
-                save(root, repo)?;
-            }
-            "show-ref" | "for-each-ref" => {
-                let selected = a.iter().find(|v| v.starts_with("refs/"));
-                for (name, oid) in &repo.refs {
-                    if a[0] == "for-each-ref"
-                        && (oid.is_empty()
-                            || repo
-                                .symbolic
-                                .get(name)
-                                .is_some_and(|target| !repo.refs.contains_key(target)))
-                    {
-                        continue;
-                    }
-                    if selected.is_some_and(|prefix| {
-                        if a[0] == "show-ref" {
-                            name != *prefix
-                        } else {
-                            !name.starts_with(*prefix)
-                        }
-                    }) {
-                        continue;
-                    }
-                    let line = if a.contains(&"--format=%(refname)") {
-                        format!("{name}\n")
-                    } else if a.contains(&"--format=%(refname) %(objectname) %(symref)") {
-                        format!(
-                            "{name} {oid} {}\n",
-                            repo.symbolic.get(name).map(String::as_str).unwrap_or("")
-                        )
-                    } else if a.contains(&"--hash") {
-                        format!("{oid}\n")
-                    } else {
-                        format!(
-                            "{oid} {}{name}\n",
-                            if a[0] == "for-each-ref" {
-                                "commit\t"
-                            } else {
-                                ""
-                            }
-                        )
-                    };
-                    out.extend_from_slice(line.as_bytes());
-                }
-                if out.is_empty() && a[0] == "show-ref" {
-                    return Err("missing fixture reference".into());
-                }
-            }
-            "remote" => match a {
-                ["remote", "add" | "set-url", name, url] => {
-                    repo.remotes.insert((*name).into(), (*url).into());
-                    save(root, repo)?;
-                }
-                ["remote", "get-url", name] => {
-                    out = format!("{}\n", repo.remotes.get(*name).ok_or("missing remote")?)
-                        .into_bytes()
-                }
-                ["remote", "get-url", "--push", "--all", name] => {
-                    let key = format!("remote.{name}.pushurl");
-                    let primary = repo.remotes.get(*name).ok_or("missing remote")?;
-                    out = if let Some(extra) = repo.config.get(&key) {
-                        format!("{primary}\n{extra}\n")
-                    } else {
-                        format!("{primary}\n")
-                    }
-                    .into_bytes();
-                }
-                _ => return Err(format!("unhandled remote {a:?}")),
-            },
-            "ls-remote" => {
-                let args: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|v| !v.starts_with('-'))
-                    .copied()
-                    .collect();
-                let other = load(&remote(repo, args.first().ok_or("missing remote")?))?;
-                for (name, oid) in &other.refs {
-                    if args.len() == 1
-                        || args[1..].iter().any(|selected| {
-                            name == *selected || name.ends_with(&format!("/{selected}"))
-                        })
-                    {
-                        if a.contains(&"--symref") {
-                            if let Some(target) = other.symbolic.get(name) {
-                                out.extend_from_slice(
-                                    format!("ref: {target}\t{name}\n").as_bytes(),
-                                );
-                            }
-                        }
-                        out.extend_from_slice(format!("{oid}\t{name}\n").as_bytes());
-                    }
-                }
-                if out.is_empty() && a.contains(&"--exit-code") {
-                    return Err("missing remote fixture reference".into());
-                }
-            }
-            "push" | "fetch" => {
-                let args: Vec<_> = a[1..]
-                    .iter()
-                    .filter(|v| !v.starts_with('-'))
-                    .copied()
-                    .collect();
-                let name = args.first().ok_or("missing remote")?;
-                let path = remote(repo, name);
-                if a[0] == "fetch" {
-                    let other = load(&path)
-                        .map_err(|e| format!("unhandled Git fixture command: {a:?}; {e}"))?;
-                    let spec = args
-                        .get(1)
-                        .copied()
-                        .unwrap_or("dev")
-                        .trim_start_matches('+');
-                    let (from, to) = spec.split_once(':').unwrap_or((spec, "FETCH_HEAD"));
-                    let oid = resolve(&other, from);
-                    tree(&other, &oid)?;
-                    let depth = a
-                        .iter()
-                        .find_map(|v| v.strip_prefix("--depth="))
-                        .map(|v| v.parse::<usize>().map_err(|e| e.to_string()))
-                        .transpose()?;
-                    if depth == Some(0) {
-                        return Err("fixture fetch depth must be positive".into());
-                    }
-                    let (retained, mut boundary) = history_at_depth(&other.parents, &oid, depth);
-                    let source_objects = common(&path).join("objects");
-                    let target_objects = common(root).join("objects");
-                    let mut imported = BTreeSet::<String>::new();
-                    for current in retained {
-                        let snapshot = tree(&other, &current)?.clone();
-                        let tree_oid =
-                            hash("tree", &serde_json::to_vec(&snapshot).unwrap(), repo.width);
-                        for object in std::iter::once(&current)
-                            .chain(std::iter::once(&tree_oid))
-                            .chain(snapshot.values().map(|entry| &entry.oid))
-                        {
-                            let observed = if imported.insert(object.clone()) {
-                                let target = target_objects.join(object);
-                                let exists = target.try_exists().map_err(|e| e.to_string())?;
-                                Some((target, exists))
-                            } else {
-                                None
-                            };
-                            if let Some(target) = fetch_object_destination(observed) {
-                                fs::copy(source_objects.join(object), target)
-                                    .map_err(|e| e.to_string())?;
-                            }
-                        }
-                        repo.trees.insert(tree_oid, snapshot.clone());
-                        repo.commits.insert(current.clone(), snapshot);
-                        repo.parents.insert(
-                            current.clone(),
-                            other.parents.get(&current).cloned().unwrap_or_default(),
-                        );
-                    }
-                    repo.refs.insert(to.into(), oid.clone());
-                    if to == "FETCH_HEAD" {
-                        repo.refs.insert(
-                            format!(
-                                "refs/remotes/{name}/{}",
-                                from.trim_start_matches("refs/heads/")
-                            ),
-                            oid.clone(),
-                        );
-                    }
-                    fs::write(common(root).join("FETCH_HEAD"), format!("{oid}\n"))
-                        .map_err(|e| e.to_string())?;
-                    let (clear_boundary, write_boundary) = fetch_shallow_effect(
-                        a.contains(&"--unshallow"),
-                        depth.is_some(),
-                        boundary.is_empty(),
-                    );
-                    if clear_boundary {
-                        let _ = fs::remove_file(common(root).join("shallow"));
-                    }
-                    if write_boundary {
-                        let previous =
-                            fs::read_to_string(common(root).join("shallow")).unwrap_or_default();
-                        boundary.extend(previous.lines().map(str::to_owned));
-                        fs::write(
-                            common(root).join("shallow"),
-                            boundary
-                                .into_iter()
-                                .map(|v| format!("{v}\n"))
-                                .collect::<String>(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                    save(root, repo)?;
-                } else {
-                    let mut other = load(&path)?;
-                    import(&path, &mut other, root)?;
-                    for spec in &args[1..] {
-                        let (from, to) = spec.split_once(':').unwrap_or((spec, spec));
-                        let to = if to.starts_with("refs/") {
-                            to.into()
-                        } else {
-                            format!("refs/heads/{to}")
-                        };
-                        for lease in a
-                            .iter()
-                            .filter_map(|v| v.strip_prefix("--force-with-lease="))
-                        {
-                            let (reference, expected) =
-                                lease.split_once(':').ok_or("missing fixture lease")?;
-                            if reference == to
-                                && other.refs.get(reference).map(String::as_str).unwrap_or("")
-                                    != expected
-                            {
-                                use std::io::Write;
-                                io::stdout()
-                                    .write_all(b"! [rejected] (stale info)\n")
-                                    .map_err(|e| e.to_string())?;
-                                return Err("fixture remote lease rejected".into());
-                            }
-                        }
-                        if from.is_empty() || a.contains(&"--delete") {
-                            other.refs.remove(&to);
-                            let _ = fs::remove_file(common(&path).join(&to));
-                        } else {
-                            let from = from.trim_start_matches('+');
-                            let oid = resolve(repo, from);
-                            tree(repo, &oid)?;
-                            let forced = spec.starts_with('+')
-                                || a.contains(&"--force")
-                                || a.contains(&"-f")
-                                || a.iter().any(|arg| arg.starts_with("--force-with-lease="));
-                            let previous = super::push_tip_to_check(forced, other.refs.get(&to));
-                            let ancestry = previous.map(|old| ancestor(&other, old, &oid));
-                            if !super::push_accepts_ancestry(ancestry) {
-                                return Err("fixture remote non-fast-forward rejected".into());
-                            }
-                            other.refs.insert(to.clone(), oid.clone());
-                            repo.refs.insert(
-                                format!(
-                                    "refs/remotes/{name}/{}",
-                                    to.trim_start_matches("refs/heads/")
-                                ),
-                                oid.clone(),
-                            );
-                            if other.branch == to {
-                                other.head = oid;
-                            }
-                        }
-                    }
-                    save(&path, &other)?;
-                    save(root, repo)?;
-                }
-            }
-            "merge-base" if a.len() == 4 && a[1] == "--is-ancestor" => {
+            Operation::Apply => return apply_patch(root, repo, input),
+            Operation::Symbolic => return symbolic_ref(root, repo, a),
+            Operation::Branch => return branch(root, repo, a),
+            Operation::ShowRefs => return show_refs(repo, a),
+            Operation::Remote => return remote_command(root, repo, a),
+            Operation::LsRemote => return ls_remote(repo, a),
+            Operation::Transfer => return transfer(root, repo, a),
+            Operation::IsAncestor => {
                 if !ancestor(repo, a[2], a[3]) {
                     return Err("not a fixture ancestor".into());
                 }
             }
-            "merge-base" if a.len() >= 3 && a[1] == "--independent" => {
-                let commits: BTreeSet<_> = a[2..].iter().map(|oid| resolve(repo, oid)).collect();
-                for commit in &commits {
-                    tree(repo, commit)?;
-                }
-                for commit in &commits {
-                    if !commits
-                        .iter()
-                        .any(|other| other != commit && ancestor(repo, commit, other))
-                    {
-                        out.extend_from_slice(commit.as_bytes());
-                        out.push(b'\n');
-                    }
-                }
-            }
-            "rev-list" => {
-                let shallow: std::collections::BTreeSet<_> =
-                    fs::read_to_string(common(root).join("shallow"))
-                        .unwrap_or_default()
-                        .lines()
-                        .map(str::to_owned)
-                        .collect();
-                let revision = a.last().ok_or("missing revision")?;
-                let selected = revision
-                    .split_once("..")
-                    .map(|(_, head)| head)
-                    .unwrap_or(revision);
-                let oid = resolve(repo, selected);
-                tree(repo, &oid)?;
-                let excluded = revision.split_once("..").map(|(base, _)| base);
-                let mut pending = vec![oid];
-                let mut seen = std::collections::BTreeSet::new();
-                let mut selected = Vec::new();
-                while let Some(next) = pending.pop() {
-                    if excluded.is_some_and(|base| ancestor(repo, &next, base))
-                        || !seen.insert(next.clone())
-                    {
-                        continue;
-                    }
-                    selected.push(next.clone());
-                    if let Some(parents) =
-                        revision_parents(shallow.contains(&next), repo.parents.get(&next))
-                    {
-                        pending.extend(parents.iter().rev().cloned());
-                    }
-                }
-                if a.contains(&"--count") {
-                    return Ok(format!("{}\n", selected.len()).into_bytes());
-                }
-                let limit = if a.contains(&"-1") {
-                    1
-                } else if let Some(pair) = a.windows(2).find(|pair| pair[0] == "-n") {
-                    pair[1]
-                        .parse::<usize>()
-                        .map_err(|_| "invalid fixture revision limit")?
-                } else {
-                    usize::MAX
-                };
-                for oid in selected.into_iter().take(limit) {
-                    out.extend_from_slice(oid.as_bytes());
-                    if a.contains(&"--parents") {
-                        for parent in
-                            revision_parents(shallow.contains(&oid), repo.parents.get(&oid))
-                                .into_iter()
-                                .flatten()
-                        {
-                            out.extend_from_slice(format!(" {parent}").as_bytes());
-                        }
-                    }
-                    out.push(b'\n');
-                }
-            }
-            "merge" => {
-                let head = resolve(repo, a.last().ok_or("missing merge head")?);
-                if a.contains(&"--ff-only") {
-                    if !ancestor(repo, &repo.head, &head) {
-                        return Err("fixture merge is not fast-forward".into());
-                    }
-                    checkout(root, repo, &head)?;
-                    if !repo.branch.is_empty() {
-                        repo.refs.insert(repo.branch.clone(), head);
-                    }
-                    save(root, repo)?;
-                } else {
-                    let mut snapshot = tree(repo, "HEAD")?.clone();
-                    snapshot.extend(tree(repo, &head)?.clone());
-                    let parents = vec![repo.head.clone(), head];
-                    let oid = commit(root, repo, snapshot, parents)?;
-                    checkout(root, repo, &oid)?;
-                    if !repo.branch.is_empty() {
-                        repo.refs.insert(repo.branch.clone(), oid);
-                    }
-                    save(root, repo)?;
-                }
-            }
-            "write-tree" if a.len() == 1 => {
-                if !repo.unmerged.is_empty() {
-                    return Err("fixture index has unmerged entries".into());
-                }
-                let bytes = serde_json::to_vec(&repo.index).unwrap();
-                let oid = hash("tree", &bytes, repo.width);
-                repo.trees.insert(oid.clone(), repo.index.clone());
-                fs::write(common(root).join("objects").join(&oid), bytes)
-                    .map_err(|e| e.to_string())?;
-                save(root, repo)?;
-                out = format!("{oid}\n").into_bytes();
-            }
-            "read-tree" => {
-                let get = |name: &str| {
-                    repo.trees
-                        .get(name)
-                        .or_else(|| repo.commits.get(&resolve(repo, name)))
-                        .cloned()
-                        .ok_or_else(|| format!("missing fixture tree {name}"))
-                };
-                match a {
-                    ["read-tree", revision] => {
-                        repo.index = get(revision)?;
-                        repo.unmerged.clear();
-                    }
-                    ["read-tree", "-m", base, ours, theirs] => {
-                        let base = get(base)?;
-                        let ours = get(ours)?;
-                        let theirs = get(theirs)?;
-                        let paths: std::collections::BTreeSet<_> = base
-                            .keys()
-                            .chain(ours.keys())
-                            .chain(theirs.keys())
-                            .cloned()
-                            .collect();
-                        let mut index = Tree::new();
-                        let mut unmerged = BTreeSet::new();
-                        for path in paths {
-                            let (b, o, t) = (base.get(&path), ours.get(&path), theirs.get(&path));
-                            let selected = if o == t || t == b {
-                                o
-                            } else if o == b {
-                                t
-                            } else {
-                                unmerged.insert(path.clone());
-                                o
-                            };
-                            if let Some(entry) = selected {
-                                index.insert(path, entry.clone());
-                            }
-                        }
-                        repo.index = index;
-                        repo.unmerged = unmerged;
-                    }
-                    _ => return Err(format!("unhandled fixture read-tree {a:?}")),
-                }
-                save(root, repo)?;
-            }
-            "mv" if a.len() == 3 => {
+            Operation::Independent => return independent(repo, a),
+            Operation::RevList => return rev_list(root, repo, a),
+            Operation::Merge => return merge(root, repo, a),
+            Operation::WriteTree => return write_tree(root, repo),
+            Operation::ReadTree => return read_tree(root, repo, a),
+            Operation::Move => {
                 fs::rename(root.join(a[1]), root.join(a[2])).map_err(|e| e.to_string())?;
                 let e = repo.index.remove(a[1]).ok_or("missing fixture mv path")?;
                 repo.index.insert(a[2].into(), e);
                 save(root, repo)?;
             }
-            "rm" if a.len() == 2 => {
+            Operation::Remove => {
                 fs::remove_file(root.join(a[1])).map_err(|e| e.to_string())?;
                 repo.index.remove(a[1]);
                 save(root, repo)?;
             }
-            "replace" if a.len() == 3 => {
+            Operation::Replace => {
                 let original = resolve(repo, a[1]);
                 let replacement = resolve(repo, a[2]);
                 tree(repo, &original)?;
@@ -2673,119 +3714,20 @@ mod runtime {
                     .insert(format!("refs/replace/{original}"), replacement);
                 save(root, repo)?;
             }
-            "diff" => {
-                if a.len() == 9
-                    && a[1..8]
-                        == [
-                            "--cached",
-                            "--name-only",
-                            "-z",
-                            "--no-renames",
-                            "--ignore-submodules=none",
-                            "--diff-filter=D",
-                            "--",
-                        ]
-                {
-                    let empty = Tree::new();
-                    let before = if repo.head.is_empty() {
-                        &empty
-                    } else {
-                        tree(repo, "HEAD")?
-                    };
-                    for path in before.keys() {
-                        if !repo.index.contains_key(path)
-                            && super::literal_path(path.as_bytes(), a[8].as_bytes())
-                        {
-                            out.extend_from_slice(path.as_bytes());
-                            out.push(0);
-                        }
-                    }
-                    return Ok(out);
-                }
-                let stop = a.iter().position(|v| *v == "--").unwrap_or(a.len());
-                let revisions: Vec<_> = a[1..stop]
-                    .iter()
-                    .filter(|v| !v.starts_with('-'))
-                    .copied()
-                    .collect();
-                if revisions.is_empty() {
-                    out = changed_paths(root, repo, tree(repo, "HEAD")?, a.contains(&"--cached"))?
-                        .into_bytes();
-                } else {
-                    let get = |name: &str| {
-                        repo.trees
-                            .get(name)
-                            .or_else(|| repo.commits.get(&resolve(repo, name)))
-                            .ok_or_else(|| format!("missing fixture tree {name}"))
-                    };
-                    let before = get(revisions[0])?;
-                    let after = if revisions.len() == 2 {
-                        get(revisions[1])?
-                    } else if a.contains(&"--cached") {
-                        &repo.index
-                    } else {
-                        return Err(format!("unsupported fixture diff {a:?}"));
-                    };
-                    let mut patch = Vec::new();
-                    for path in before
-                        .keys()
-                        .chain(after.keys())
-                        .collect::<std::collections::BTreeSet<_>>()
-                    {
-                        if before.get(path) == after.get(path)
-                            || (stop < a.len() - 1 && !a[stop + 1..].contains(&path.as_str()))
-                        {
-                            continue;
-                        }
-                        if a.contains(&"--binary") {
-                            let bytes = after
-                                .get(path)
-                                .map(|e| fs::read(common(root).join("objects").join(&e.oid)))
-                                .transpose()
-                                .map_err(|e| e.to_string())?
-                                .unwrap_or_default();
-                            patch.push((
-                                path.clone(),
-                                before.get(path).cloned(),
-                                after.get(path).cloned(),
-                                bytes,
-                            ));
-                        } else if a.contains(&"--name-only") {
-                            out.extend_from_slice(path.as_bytes());
-                            out.push(if a.contains(&"-z") { 0 } else { b'\n' });
-                        } else {
-                            return Err(format!("unsupported fixture diff {a:?}"));
-                        }
-                    }
-                    if !patch.is_empty() {
-                        out = serde_json::to_vec(&patch).map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            "reflog" => {
-                if a != ["reflog", "show", "--format=%H", "HEAD"]
-                    && a != ["reflog", "show", "--format=%H"]
-                {
-                    return Err(format!("unhandled fixture reflog {a:?}"));
-                }
-                let bytes = fs::read(metadata(root).join("fixture-reflog.json"))
-                    .map_err(|e| e.to_string())?;
-                let entries: Vec<String> =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                for oid in entries.iter().rev() {
-                    out.extend_from_slice(format!("{oid}\n").as_bytes());
-                }
-            }
-            "worktree" => return worktree(root, repo, a),
+            Operation::Diff => return diff(root, repo, a),
+            Operation::Reflog => return reflog(root, a),
+            Operation::Worktree => return worktree(root, repo, a),
             _ => return Err(format!("unhandled Git fixture command: {a:?}")),
         }
-        Ok(out)
+        Ok(Vec::new())
     }
+    // verus-boundary 21025b33869b041515e4635de19482432f5874cc6cfd0cd68b5c740acb35cc73 Read and persist administrative records for worktree_action, linked_branch, worktree_add_effect and worktree_removal.
     fn worktree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         let common = common(root);
-        match a.get(1).copied().ok_or("missing worktree operation")? {
-            "list" => {
+        use super::WorktreeAction;
+        match super::worktree_action(a.get(1).copied().ok_or("missing worktree operation")?) {
+            WorktreeAction::List => {
                 let mut paths = vec![(repo.main_root.clone(), common.clone())];
                 paths.extend(
                     repo.worktrees
@@ -2825,7 +3767,7 @@ mod runtime {
                     out.push(if zero { 0 } else { b'\n' });
                 }
             }
-            "add" => {
+            WorktreeAction::Add => {
                 let at = a.iter().position(|p| *p == "--");
                 let operands: Vec<_> = if let Some(i) = at {
                     a[i + 1..].to_vec()
@@ -2869,14 +3811,13 @@ mod runtime {
                 save(root, repo)?;
                 let mut linked = load(root)?;
                 linked.index.clear();
-                linked.branch =
-                    if let Some(i) = a.iter().position(|p| matches!(*p, "-b" | "-B" | "-qb")) {
-                        format!("refs/heads/{}", a[i + 1])
-                    } else if a.contains(&"--detach") {
-                        String::new()
-                    } else {
-                        format!("refs/heads/{revision}")
-                    };
+                let new = a
+                    .iter()
+                    .position(|p| matches!(*p, "-b" | "-B" | "-qb"))
+                    .map(|i| a[i + 1]);
+                linked.branch = super::linked_branch(new, a.contains(&"--detach"), revision)
+                    .map(|name| format!("refs/heads/{name}"))
+                    .unwrap_or_default();
                 if !linked.branch.is_empty() {
                     linked.refs.insert(linked.branch.clone(), oid.clone());
                 }
@@ -2899,10 +3840,10 @@ mod runtime {
                         .map_err(|e| e.to_string())?;
                 }
             }
-            "lock" | "unlock" => {
+            WorktreeAction::Lock(lock) => {
                 let path = Path::new(a.last().ok_or("missing worktree path")?);
                 let locked = metadata(path).join("locked");
-                if a[1] == "lock" {
+                if lock {
                     let reason = a
                         .iter()
                         .position(|p| *p == "--reason")
@@ -2913,7 +3854,7 @@ mod runtime {
                     fs::remove_file(locked).map_err(|e| e.to_string())?;
                 }
             }
-            "remove" => {
+            WorktreeAction::Remove => {
                 let path = Path::new(a.last().ok_or("missing worktree path")?);
                 let dir = metadata(path);
                 super::worktree_removal(dir.join("locked").is_file())?;
@@ -2922,7 +3863,7 @@ mod runtime {
                 repo.worktrees.remove(path.to_str().unwrap());
                 save(root, repo)?;
             }
-            "prune" => {
+            WorktreeAction::Prune => {
                 repo.worktrees.retain(|path, dir| {
                     if Path::new(path).join(".git").exists() {
                         true
@@ -2933,7 +3874,7 @@ mod runtime {
                 });
                 save(root, repo)?;
             }
-            "repair" => {
+            WorktreeAction::Repair => {
                 let path = Path::new(a.last().ok_or("missing repair target")?);
                 let dir = metadata(path);
                 fs::write(
@@ -2946,7 +3887,7 @@ mod runtime {
                     .insert(path.to_str().unwrap().into(), dir.to_str().unwrap().into());
                 save(root, repo)?;
             }
-            "move" => {
+            WorktreeAction::Move => {
                 if a.len() != 4 {
                     return Err("unsupported fixture move".into());
                 }
@@ -2964,11 +3905,12 @@ mod runtime {
                     .insert(a[3].into(), dir.to_str().unwrap().into());
                 save(root, repo)?;
             }
-            _ => return Err(format!("unhandled fixture worktree {a:?}")),
+            WorktreeAction::Unknown => return Err(format!("unhandled fixture worktree {a:?}")),
         }
         Ok(out)
     }
 
+    // verus-boundary f76ebc156ef13933ca5a9a8890b38ceeae9e53608f722cfedb7eef0a8b2382b8 Read filesystem entries and attributes for diff_source, normalize_text and diff_entry_changed.
     fn changed_paths(
         root: &Path,
         repo: &Repository,
@@ -3014,9 +3956,11 @@ mod runtime {
         Ok(out)
     }
 
+    // verus-boundary 45707110f9298069cd1af294c59c9570d4beb7b14d6f19206ca6a8da91026b6d Read the native filter attribute through the fixture attribute adapter.
     fn clean_filter_path(root: &Path, path: &str) -> bool {
         attribute(root, path, "filter=hide")
     }
+    // verus-boundary 4fe731c9954161a429dce0039c54cad5e63f288546af0d6bfb5c107619eaae78 Tokenize the host .gitattributes file to supply per-path attributes.
     fn attribute(root: &Path, path: &str, attribute: &str) -> bool {
         fs::read_to_string(root.join(".gitattributes"))
             .unwrap_or_default()
@@ -3030,6 +3974,7 @@ mod runtime {
 #[cfg(not(any(verus_keep_ghost, test)))]
 pub use runtime::{dispatch, run};
 #[cfg(not(any(verus_keep_ghost, test)))]
+// verus-boundary 91d46f1ed80a52873dccc057bd579084176dc5dfb67e02c3db10eb3e29de58eb Delegate to the native runtime entry point that owns the process streams.
 pub fn main() {
     runtime::main();
 }

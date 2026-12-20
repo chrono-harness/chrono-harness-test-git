@@ -1125,10 +1125,6 @@
           {
             "path": "crates/test-git/src/lib.rs",
             "operation": "verify.test-git-commands"
-          },
-          {
-            "path": "crates/test-git-tests/tests/commands.rs",
-            "operation": "verify.test-git-commands-tests"
           }
         ]
       }
@@ -1162,10 +1158,6 @@
           {
             "path": "crates/test-git/src/profile_failure.rs",
             "operation": "verify.test-git-profile-failures"
-          },
-          {
-            "path": "crates/test-git-tests/tests/profile_failures.rs",
-            "operation": "verify.test-git-profile-failures-tests"
           }
         ]
       }
@@ -1187,10 +1179,6 @@
           {
             "path": "crates/test-git/src/profile_failure.rs",
             "operation": "verify.test-git-profile-failures"
-          },
-          {
-            "path": "crates/test-git-tests/tests/profile_failures.rs",
-            "operation": "verify.test-git-profile-failures-tests"
           }
         ]
       }
@@ -1513,6 +1501,16 @@
     },
     {
       "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:test-git-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:test-git-tests"
+    },
+    {
+      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:test-git-tests"
     },
@@ -1625,6 +1623,7 @@
   "execution_plans": {
     "test:test-git-tests": {
       "operations": [
+        "validate.test-git-contracts",
         "verify.test-git-commands",
         "verify.test-git-commands-tests",
         "verify.test-git-profile-failures",

@@ -8,6 +8,31 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn terminal_errors_win_and_probe_bytes_keep_everything_except_the_last_lf() {
+    use policy::{Action, Response, observe_arguments, probe_oid, probe_suffix, response};
+    let flags = observe_arguments(&[b"--version", b"--batch-check", b"fetch"]);
+    match response("probe-failure", true, flags) {
+        Response::Stop(f) => {
+            assert_eq!(f.code, 73);
+            assert!(f.drain_stdin);
+            assert_eq!(f.stderr_prefix, Some(255));
+            assert_eq!(f.stderr, "original-probe\n");
+        }
+        _ => panic!("terminal failure delegated"),
+    }
+    assert!(matches!(
+        response("pass", true, flags),
+        Response::Continue(Action::Delegate)
+    ));
+    assert_eq!(probe_oid(b"\xff\0\r\n"), b"\xff\0\r");
+    assert_eq!(probe_oid(b"\n\n"), b"\n");
+    assert_eq!(probe_oid(b""), b"");
+    assert_eq!(probe_suffix(true), " commit\nextra\n");
+    assert_eq!(probe_suffix(false), " blob\n");
+}
+
 verus! {
 
 /// The deployed check is an input of this proof and its native consumer.
