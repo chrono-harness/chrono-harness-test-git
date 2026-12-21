@@ -282,6 +282,74 @@ fn history_queries_keep_only_independent_tips_and_honor_limit_precedence() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn reference_queries_distinguish_exact_prefix_and_component_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init", "--initial-branch=work"]).unwrap();
+    run(&["commit", "-m", "first"]).unwrap();
+    let head = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    let oid = head.trim_end();
+    run(&["branch", "rework"]).unwrap();
+    run(&["symbolic-ref", "refs/alias", "refs/heads/work"]).unwrap();
+    assert_eq!(
+        run(&["show-ref", "refs/heads/w"]),
+        Err("missing fixture reference".into())
+    );
+    assert_eq!(run(&["for-each-ref", "refs/none"]), Ok(vec![]));
+    assert_eq!(
+        run(&[
+            "for-each-ref",
+            "--hash",
+            "--format=%(refname)",
+            "refs/heads/w"
+        ])
+        .unwrap(),
+        b"refs/heads/work\n"
+    );
+    assert_eq!(
+        run(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+            "refs/alias"
+        ])
+        .unwrap(),
+        format!("refs/alias {oid} refs/heads/work\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["for-each-ref", "refs/heads/w"]).unwrap(),
+        format!("{oid} commit\trefs/heads/work\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["show-ref", "refs/heads/work"]).unwrap(),
+        format!("{oid} refs/heads/work\n").as_bytes()
+    );
+    let url = root.path().to_str().unwrap();
+    run(&["remote", "add", "origin", url]).unwrap();
+    assert_eq!(
+        run(&["ls-remote", "origin", "bad", "work"]).unwrap(),
+        format!("{oid}\trefs/heads/work\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["ls-remote", "--symref", "origin", "refs/alias"]).unwrap(),
+        format!("ref: refs/heads/work\trefs/alias\n{oid}\trefs/alias\n").as_bytes()
+    );
+    assert_eq!(run(&["ls-remote", "origin", "ork"]), Ok(vec![]));
+    assert_eq!(
+        run(&["ls-remote", "--exit-code", "origin", "ork"]),
+        Err("missing remote fixture reference".into())
+    );
+    assert_eq!(run(&["ls-remote"]), Err("missing remote".into()));
+    assert_eq!(
+        run(&["ls-remote", "origin"]).unwrap(),
+        format!("{oid}\trefs/alias\n{oid}\trefs/heads/rework\n{oid}\trefs/heads/work\n").as_bytes()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

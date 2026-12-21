@@ -448,6 +448,69 @@ pub fn visible_ref(each: bool, empty: bool, broken: bool, filter: bool, exact: b
     else { exact }
 }
 
+pub enum RefFormat { Name, Details, Hash, Commit, Plain }
+
+pub fn ref_format(name: bool, details: bool, hash: bool, each: bool) -> (form: RefFormat)
+    ensures form == if name { RefFormat::Name }
+        else if details { RefFormat::Details }
+        else if hash { RefFormat::Hash }
+        else if each { RefFormat::Commit }
+        else { RefFormat::Plain },
+{
+    if name { RefFormat::Name }
+    else if details { RefFormat::Details }
+    else if hash { RefFormat::Hash }
+    else if each { RefFormat::Commit }
+    else { RefFormat::Plain }
+}
+
+pub fn require_ref(output: Vec<u8>, required: bool, error: &'static str)
+    -> (out: Result<Vec<u8>, &'static str>)
+    ensures out == if output.len() == 0 && required { Err(error) } else { Ok(output) },
+{
+    if output.is_empty() && required { Err(error) } else { Ok(output) }
+}
+
+pub open spec fn ref_matches(name: Seq<u8>, pattern: Seq<u8>) -> bool {
+    name == pattern || (pattern.len() < name.len() &&
+        name[name.len() - pattern.len() - 1] == SLASH &&
+        name.skip(name.len() - pattern.len()) == pattern)
+}
+
+fn ref_pattern(name: &[u8], pattern: &[u8]) -> (hit: bool)
+    ensures hit == ref_matches(name@, pattern@),
+{
+    use vstd::slice::slice_subrange;
+    if name.len() <= pattern.len() { return same_bytes(name, pattern); }
+    let start = name.len() - pattern.len();
+    name[start - 1] == SLASH && same_bytes(slice_subrange(name, start, name.len()), pattern)
+}
+
+pub fn remote_ref(name: &[u8], patterns: &[&[u8]]) -> (show: bool)
+    ensures show == (patterns.len() == 0 || exists|k: int| 0 <= k < patterns.len() &&
+        ref_matches(name@, (#[trigger] patterns[k])@)),
+{
+    if patterns.is_empty() { return true; }
+    let mut i = 0;
+    while i < patterns.len()
+        invariant
+            i <= patterns.len(),
+            forall|k: int| 0 <= k < i ==> !ref_matches(name@, (#[trigger] patterns[k])@),
+        decreases patterns.len() - i,
+    {
+        if ref_pattern(name, patterns[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
+pub fn emit_symref<T, F: FnOnce() -> Option<T>>(requested: bool, target: F) -> (out: Option<T>)
+    requires requested ==> target.requires(()),
+    ensures if requested { target.ensures((), out) } else { out == None },
+{
+    if requested { target() } else { None }
+}
+
 pub fn list_source(others: bool, is_tracked: bool, standard: bool, ignored: bool, show_ignored: bool)
     -> (include: bool)
     ensures include == (!others || (!is_tracked && (!standard || ignored == show_ignored))),
@@ -3269,14 +3332,22 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 43d68150ff0297bc10d573c922b3e18e481955d92deeebcc4f17595a1ae6a7b5 Format native ref and symref records selected by visible_ref.
+    // verus-boundary 06a80ea8454b58cc2bb499699e85abdbe5870e5e3b1027c52c0717dcf94b164f Project CLI flags and stored references into visible_ref and ref_format, then render records and return require_ref.
     fn show_refs(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        use super::RefFormat;
         let mut out = Vec::new();
 
+        let each = a[0] == "for-each-ref";
+        let format = super::ref_format(
+            a.contains(&"--format=%(refname)"),
+            a.contains(&"--format=%(refname) %(objectname) %(symref)"),
+            a.contains(&"--hash"),
+            each,
+        );
         let selected = a.iter().find(|v| v.starts_with("refs/"));
         for (name, oid) in &repo.refs {
             if !super::visible_ref(
-                a[0] == "for-each-ref",
+                each,
                 oid.is_empty(),
                 repo.symbolic
                     .get(name)
@@ -3287,32 +3358,23 @@ mod runtime {
             ) {
                 continue;
             }
-            let line = if a.contains(&"--format=%(refname)") {
-                format!("{name}\n")
-            } else if a.contains(&"--format=%(refname) %(objectname) %(symref)") {
-                format!(
+            let line = match format {
+                RefFormat::Name => format!("{name}\n"),
+                RefFormat::Details => format!(
                     "{name} {oid} {}\n",
                     repo.symbolic.get(name).map(String::as_str).unwrap_or("")
-                )
-            } else if a.contains(&"--hash") {
-                format!("{oid}\n")
-            } else {
-                format!(
-                    "{oid} {}{name}\n",
-                    if a[0] == "for-each-ref" {
-                        "commit\t"
-                    } else {
-                        ""
-                    }
-                )
+                ),
+                RefFormat::Hash => format!("{oid}\n"),
+                RefFormat::Commit => format!("{oid} commit\t{name}\n"),
+                RefFormat::Plain => format!("{oid} {name}\n"),
             };
             out.extend_from_slice(line.as_bytes());
         }
-        if out.is_empty() && a[0] == "show-ref" {
-            return Err("missing fixture reference".into());
-        }
-
-        Ok(out)
+        Ok(super::require_ref(
+            out,
+            a[0] == "show-ref",
+            "missing fixture reference",
+        )?)
     }
 
     // verus-boundary 1ba9d436e987ce5b384ee74a79bb728633be87ba364cfd0bfd0996b017ab50fd Read and persist configured URLs selected by remote_action.
@@ -3345,35 +3407,27 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary bea3b34cf9d809b0b2e38fbe8bb997c657aba27ed81a1d155192cf21893bb1b6 Read the remote fixture on disk and render matching refs and symbolic targets.
+    // verus-boundary 07c5aec516e36b89129c5381ca9a35d71906d76b02fa8485fe1c95fac7b153df Load the remote fixture, pass selector bytes to remote_ref and render emit_symref and object records before require_ref.
     fn ls_remote(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
-        let args: Vec<_> = a[1..]
-            .iter()
-            .filter(|v| !v.starts_with('-'))
-            .copied()
-            .collect();
-        let other = load(&remote(repo, args.first().ok_or("missing remote")?))?;
+        let mut args = a[1..].iter().filter(|v| !v.starts_with('-')).copied();
+        let other = load(&remote(repo, args.next().ok_or("missing remote")?))?;
+        let patterns: Vec<_> = args.map(str::as_bytes).collect();
+        let symref = a.contains(&"--symref");
         for (name, oid) in &other.refs {
-            if args.len() == 1
-                || args[1..]
-                    .iter()
-                    .any(|selected| name == *selected || name.ends_with(&format!("/{selected}")))
-            {
-                if a.contains(&"--symref") {
-                    if let Some(target) = other.symbolic.get(name) {
-                        out.extend_from_slice(format!("ref: {target}\t{name}\n").as_bytes());
-                    }
+            if super::remote_ref(name.as_bytes(), &patterns) {
+                if let Some(target) = super::emit_symref(symref, || other.symbolic.get(name)) {
+                    out.extend_from_slice(format!("ref: {target}\t{name}\n").as_bytes());
                 }
                 out.extend_from_slice(format!("{oid}\t{name}\n").as_bytes());
             }
         }
-        if out.is_empty() && a.contains(&"--exit-code") {
-            return Err("missing remote fixture reference".into());
-        }
-
-        Ok(out)
+        Ok(super::require_ref(
+            out,
+            a.contains(&"--exit-code"),
+            "missing remote fixture reference",
+        )?)
     }
 
     // verus-boundary ca3b9d8186702ad9342c3fbd99c36e695d8db3841fce84509a2ce8dfb00fbf65 Copy fetch_object_destination files from walk_history, persist fetch_shallow_effect and apply lease_allows and push_effect before updating refs.
