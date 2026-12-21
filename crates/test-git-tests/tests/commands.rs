@@ -1101,6 +1101,55 @@ fn clone_modes_keep_selected_heads_checkout_and_depth_distinct() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn command_effects_preserve_config_tag_bytes_and_file_before_index_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    assert_eq!(
+        run(&["config", "--get", "user.name"]),
+        Err("missing fixture configuration".into())
+    );
+    run(&["config", "--add", "user.name", "alpha"]).unwrap();
+    assert_eq!(run(&["config", "--get", "user.name"]).unwrap(), b"alpha\n");
+    run(&["config", "user.name", "beta"]).unwrap();
+    assert_eq!(run(&["config", "--get", "user.name"]).unwrap(), b"beta\n");
+    std::fs::write(root.join("a"), b"original").unwrap();
+    run(&["add", "a"]).unwrap();
+    run(&["commit", "-m", "init"]).unwrap();
+    let head = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    run(&["tag", "-a", "v1", "-m", "notes", "HEAD"]).unwrap();
+    assert_eq!(
+        run(&["cat-file", "-p", "refs/tags/v1"]).unwrap(),
+        format!("object {head}type commit\ntag v1\n\nnotes\n").as_bytes()
+    );
+    std::fs::write(root.join("a"), b"change").unwrap();
+    assert_eq!(
+        run(&["restore", "--", "a", "missing"]),
+        Err("missing restore fixture path".into())
+    );
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), b"original");
+    run(&["mv", "a", "b"]).unwrap();
+    assert_eq!(run(&["ls-files"]).unwrap(), b"b\n");
+    assert_eq!(std::fs::read(root.join("b")).unwrap(), b"original");
+    run(&["rm", "b"]).unwrap();
+    assert!(!root.join("b").exists());
+    assert!(run(&["ls-files"]).unwrap().is_empty());
+    std::fs::write(root.join("outside"), b"untouched").unwrap();
+    assert_eq!(
+        run(&["mv", "outside", "renamed"]),
+        Err("missing fixture mv path".into())
+    );
+    assert!(!root.join("outside").exists());
+    assert_eq!(std::fs::read(root.join("renamed")).unwrap(), b"untouched");
+    assert!(run(&["ls-files"]).unwrap().is_empty());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

@@ -278,6 +278,82 @@ pub fn parse_clone<'a>(a: &[&'a str])
     Ok((paths, branch, depth))
 }
 
+fn config_pair<'a>(args: &[&'a str], add: bool) -> (pair: Option<(&'a str, &'a str)>)
+    ensures pair == if add && args.len() == 4 { Some((args@[2], args@[3])) }
+        else if !add && args.len() == 3 { Some((args@[1], args@[2])) }
+        else { None },
+{
+    if add && args.len() == 4 { Some((args[2], args[3])) }
+    else if !add && args.len() == 3 { Some((args[1], args[2])) }
+    else { None }
+}
+
+fn tag_fields<'a>(args: &[&'a str]) -> (fields: Option<(&'a str, &'a str, &'a str)>)
+    ensures fields == if args.len() == 6 { Some((args@[2], args@[4], args@[5])) } else { None },
+{
+    if args.len() == 6 { Some((args[2], args[4], args[5])) } else { None }
+}
+
+#[verifier::prophetic]
+spec fn restored<'a, F, E>(apply: F, path: &'a str) -> bool
+    where F: Fn(&'a str) -> Result<(), E>,
+{
+    exists|v: ()| #[trigger] apply.ensures((path,), Ok(v))
+}
+
+fn restore_paths<'a, F, E>(paths: &[&'a str], apply: F) -> (out: Result<(), E>)
+    where F: Fn(&'a str) -> Result<(), E>,
+    requires forall|k:int| 0 <= k < paths.len() && paths@[k]@ != "--"@
+        ==> apply.requires((#[trigger] paths@[k],)),
+    ensures match out {
+        Ok(()) => forall|k:int| 0 <= k < paths.len() && paths@[k]@ != "--"@
+            ==> restored(apply, #[trigger] paths@[k]),
+        Err(e) => exists|i:int| 0 <= i < paths.len() && paths@[i]@ != "--"@
+            && apply.ensures((#[trigger] paths@[i],), Err(e))
+            && (forall|k:int| 0 <= k < i && paths@[k]@ != "--"@
+                ==> restored(apply, #[trigger] paths@[k])),
+    },
+{
+    let mut i = 0usize;
+    while i < paths.len()
+        invariant i <= paths.len(),
+            forall|k:int| 0 <= k < paths.len() && paths@[k]@ != "--"@
+                ==> apply.requires((#[trigger] paths@[k],)),
+            forall|k:int| 0 <= k < i && paths@[k]@ != "--"@
+                ==> restored(apply, #[trigger] paths@[k]),
+        decreases paths.len() - i,
+    {
+        if paths[i] != "--" {
+            let result = apply(paths[i]);
+            assert(apply.ensures((paths@[i as int],), result));
+            match result {
+                Err(e) => {
+                    assert(apply.ensures((paths@[i as int],), Err(e)));
+                    return Err(e);
+                }
+                Ok(value) => {
+                    assert(apply.ensures((paths@[i as int],), Ok(value)));
+                    assert(restored(apply, paths@[i as int]));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn after_file_change<E,F>(change: Result<(),E>, update: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(), E>,
+    requires change == Ok(()) ==> update.requires(()),
+    ensures match change {
+        Err(e) => out == Err(e),
+        Ok(()) => update.ensures((), out),
+    },
+{
+    change?;
+    update()
+}
+
 pub fn clone_paths<'a>(args: &[&'a str], bare: bool, skip: bool)
     -> (plan: Option<(&'a str, &'a str, bool)>)
     ensures plan == if args.len() == 2 { Some((args@[0], args@[1], !bare && !skip)) } else { None },
@@ -2970,7 +3046,7 @@ mod runtime {
         )
     }
 
-    // verus-boundary 04f63f6632e4076e0d5f1d6a64871410ff794d3fedbe054f7c8ce2edb51407b2 Apply parse_globals path changes and parse_worktree before acquiring the lock for operation effects and hooks.
+    // verus-boundary 7cd3c58b6ddaddb62229905203eab7dc136abf3e762342d7d0f7e26113ff9bcc Apply parse_globals and parse_worktree, acquire the native lock and use operation, config_pair and restore_paths to dispatch effects.
     pub fn run(mut root: PathBuf, raw: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
         use super::{CommitError, EntryPoint, RootChange};
         let args: Vec<_> = raw.iter().map(String::as_str).collect();
@@ -3063,12 +3139,10 @@ mod runtime {
             Operation::CatFile => return cat_file(&root, &mut repo, a, input, no_replace_objects),
             Operation::LsFiles => return ls_files(&root, &mut repo, a),
             Operation::ConfigFormat => out = b"0\n".to_vec(),
-            Operation::ConfigAdd => {
-                repo.config.insert(a[2].into(), a[3].into());
-                save(&root, &repo)?;
-            }
-            Operation::ConfigSet => {
-                repo.config.insert(a[1].into(), a[2].into());
+            Operation::ConfigAdd | Operation::ConfigSet => {
+                let (key, value) = super::config_pair(a, matches!(operation, Operation::ConfigAdd))
+                    .ok_or_else(|| format!("unhandled Git fixture argv: {a:?}"))?;
+                repo.config.insert(key.into(), value.into());
                 save(&root, &repo)?;
             }
             Operation::ConfigGet => {
@@ -3087,13 +3161,10 @@ mod runtime {
             Operation::UpdateIndex => return update_index(&root, &mut repo, a),
             Operation::UpdateRef => return update_ref(&root, &mut repo, a),
             Operation::Restore => {
-                for path in a[1..].iter().filter(|p| **p != "--") {
-                    let e = repo
-                        .index
-                        .get(*path)
-                        .ok_or("missing restore fixture path")?;
-                    materialize(&root, path, e)?;
-                }
+                super::restore_paths(&a[1..], |path| {
+                    let e = repo.index.get(path).ok_or("missing restore fixture path")?;
+                    materialize(&root, path, e)
+                })?;
             }
             Operation::Reset => return reset(&root, &mut repo, a),
             Operation::Checkout => return checkout_branch(&root, &mut repo, a, command_lock),
@@ -4591,7 +4662,7 @@ mod runtime {
         )
         .2
     }
-    // verus-boundary ec1cf6ae7c97ebc6967fe63392cdd932ed7588443ce95bf63e216168c9f1edc2 Dispatch native files, tags and refs, forwarding the resolved ancestry observation to ancestor_result.
+    // verus-boundary 529deacea368fee58a96e9876bc1a6b6a32919ac220f6dd433a66bb886d19942 Write tag_fields and native storage effects using after_file_change for rename and removal and delegate the remaining operations.
     fn extra(
         operation: super::Operation,
         root: &Path,
@@ -4602,14 +4673,16 @@ mod runtime {
         use super::Operation;
         match operation {
             Operation::Tag => {
-                let target = resolve(repo, a[5]);
+                let (name, message, revision) = super::tag_fields(a)
+                    .ok_or_else(|| format!("unhandled Git fixture argv: {a:?}"))?;
+                let target = resolve(repo, revision);
                 tree(repo, &target)?;
-                let bytes = format!("object {target}\ntype commit\ntag {}\n\n{}\n", a[2], a[4]);
+                let bytes = format!("object {target}\ntype commit\ntag {name}\n\n{message}\n");
                 let oid = hash("tag", bytes.as_bytes(), repo.width);
                 fs::write(common(root).join("objects").join(&oid), bytes)
                     .map_err(|e| e.to_string())?;
                 repo.tags.insert(oid.clone(), target);
-                repo.refs.insert(format!("refs/tags/{}", a[2]), oid);
+                repo.refs.insert(format!("refs/tags/{name}"), oid);
                 save(root, repo)?;
             }
             Operation::Apply => return apply_patch(root, repo, input),
@@ -4626,15 +4699,19 @@ mod runtime {
             Operation::WriteTree => return write_tree(root, repo),
             Operation::ReadTree => return read_tree(root, repo, a),
             Operation::Move => {
-                fs::rename(root.join(a[1]), root.join(a[2])).map_err(|e| e.to_string())?;
-                let e = repo.index.remove(a[1]).ok_or("missing fixture mv path")?;
-                repo.index.insert(a[2].into(), e);
-                save(root, repo)?;
+                let moved = fs::rename(root.join(a[1]), root.join(a[2])).map_err(|e| e.to_string());
+                super::after_file_change(moved, || {
+                    let e = repo.index.remove(a[1]).ok_or("missing fixture mv path")?;
+                    repo.index.insert(a[2].into(), e);
+                    save(root, repo)
+                })?;
             }
             Operation::Remove => {
-                fs::remove_file(root.join(a[1])).map_err(|e| e.to_string())?;
-                repo.index.remove(a[1]);
-                save(root, repo)?;
+                let removed = fs::remove_file(root.join(a[1])).map_err(|e| e.to_string());
+                super::after_file_change(removed, || {
+                    repo.index.remove(a[1]);
+                    save(root, repo)
+                })?;
             }
             Operation::Replace => {
                 let original = resolve(repo, a[1]);
