@@ -364,6 +364,84 @@ pub fn index_action(n: usize, flag: &str, arg: &str) -> (result: IndexAction)
     else { IndexAction::Invalid }
 }
 
+/// A missing ref or index is an absent record. Other read failures survive.
+pub fn optional_record<T, E>(read: Result<T, (bool, E)>) -> (out: Result<Option<T>, E>)
+    ensures out == match read {
+        Ok(t) => Ok(Some(t)),
+        Err((true, _)) => Ok(None),
+        Err((false, e)) => Err(e),
+    },
+{
+    match read {
+        Ok(t) => Ok(Some(t)),
+        Err((true, _)) => Ok(None),
+        Err((false, e)) => Err(e),
+    }
+}
+
+pub fn load_records<T, E, R, D, N>(active: bool, read: R, decode: D, empty: N)
+    -> (out: Result<Option<T>, E>)
+    where R: FnOnce() -> Result<Vec<u8>, (bool, E)>, D: FnOnce(Vec<u8>) -> Result<T,E>, N: FnOnce() -> T,
+    requires
+        active ==> read.requires(()) && empty.requires(()),
+        active ==> forall|bytes: Vec<u8>| #[trigger] decode.requires((bytes,)),
+    ensures if active {
+        match out {
+            Ok(None) => false,
+            Ok(Some(t)) => (exists|e:E| #[trigger] read.ensures((),Err((true,e))) && empty.ensures((),t)) ||
+                (exists|bytes:Vec<u8>| #[trigger] read.ensures((),Ok(bytes)) && decode.ensures((bytes,),Ok(t))),
+            Err(e) => read.ensures((),Err((false,e))) ||
+                (exists|bytes:Vec<u8>| #[trigger] read.ensures((),Ok(bytes)) && decode.ensures((bytes,),Err(e))),
+        }
+    } else { out == Ok(None) },
+{
+    if !active { return Ok(None); }
+    let received = read();
+    let ghost original = received;
+    match optional_record(received)? {
+        Some(bytes) => {
+            assert(original == Ok(bytes));
+            assert(read.ensures((), Ok(bytes)));
+            Ok(Some(decode(bytes)?))
+        }
+        None => {
+            proof {
+                match original {
+                    Err((missing, e)) => { assert(read.ensures((), Err((true, e)))); },
+                    Ok(_) => { assert(false); },
+                }
+            }
+            Ok(Some(empty()))
+        }
+    }
+}
+
+pub fn head_record<'a, F>(line: &'a str, branch: Option<&'a str>, lookup: F)
+    -> (out: (&'a str, &'a str))
+    where F: FnOnce(&'a str) -> Option<&'a str>,
+    requires branch matches Some(b) ==> lookup.requires((b,)),
+    ensures match branch {
+        None => out.0@.len() == 0 && out.1 == line,
+        Some(b) => out.0 == b && (lookup.ensures((b,), Some(out.1)) ||
+            (lookup.ensures((b,), None) && out.1@.len() == 0)),
+    },
+{
+    proof { reveal_strlit(""); }
+    match branch {
+        None => ("", line),
+        Some(b) => (b, match lookup(b) { Some(oid) => oid, None => "" }),
+    }
+}
+
+pub fn cache_record<'a>(fields: &[&'a str]) -> (out: Result<(&'a str, &'a str, &'a str), &'static str>)
+    ensures out == if fields.len() == 3 && fields[0]@ == "160000"@ {
+        Ok((fields[0],fields[1],fields[2]))
+    } else { Err("unsupported fixture cacheinfo") },
+{
+    if fields.len() != 3 || fields[0] != "160000" { return Err("unsupported fixture cacheinfo"); }
+    Ok((fields[0], fields[1], fields[2]))
+}
+
 pub enum SymbolicRef { ReadHead, SetHead, Read, Set, Invalid }
 
 pub fn symbolic_action(n: usize, name: &str, attached: bool) -> (result: SymbolicRef)
@@ -2049,7 +2127,7 @@ mod runtime {
     fn load(root: &Path) -> Result<Repository, String> {
         load_index(root, true)
     }
-    // verus-boundary 7c954db8110ed48f79934259f843ef789459bbd018135805f8b2ddca505161a9 Decode serde records and reconcile native HEAD, symbolic refs and index files.
+    // verus-boundary 5b7861966c83843816f4f519b2be185b2fda024de9e82dea762e8653622e2fee Supply filesystem errors, symbolic ref prefixes and serde decoders to optional_record, head_record and load_records.
     fn load_index(root: &Path, with_index: bool) -> Result<Repository, String> {
         let dir = metadata(root);
         let mut repo: Repository = serde_json::from_slice(
@@ -2057,36 +2135,40 @@ mod runtime {
         )
         .map_err(|e| e.to_string())?;
         for name in repo.refs.clone().keys() {
-            match fs::read_to_string(common(root).join(name)) {
-                Ok(text) if text.starts_with("ref: ") => {
+            let observed = fs::read_to_string(common(root).join(name))
+                .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e));
+            match super::optional_record(observed).map_err(|e| e.to_string())? {
+                Some(text) if text.starts_with("ref: ") => {
                     let target = text.trim().trim_start_matches("ref: ");
                     repo.symbolic.insert(name.clone(), target.into());
                     repo.refs.insert(name.clone(), resolve(&repo, target));
                 }
-                Ok(text) => {
+                Some(text) => {
                     repo.refs.insert(name.clone(), text.trim().into());
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                None => {
                     repo.refs.remove(name);
                 }
-                Err(error) => return Err(error.to_string()),
             }
         }
         if let Ok(head) = fs::read_to_string(dir.join("HEAD")) {
-            if let Some(branch) = head.trim().strip_prefix("ref: ") {
-                repo.branch = branch.into();
-                repo.head = repo.refs.get(branch).cloned().unwrap_or_default();
-            } else {
-                repo.branch.clear();
-                repo.head = head.trim().into();
-            }
+            let line = head.trim();
+            let (branch, oid) = super::head_record(line, line.strip_prefix("ref: "), |name| {
+                repo.refs.get(name).map(String::as_str)
+            });
+            repo.branch = branch.into();
+            repo.head = oid.into();
         }
-        if with_index {
-            repo.index = match fs::read(index_path(root)) {
-                Ok(index) => serde_json::from_slice(&index).map_err(|e| e.to_string())?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Tree::new(),
-                Err(error) => return Err(error.to_string()),
-            };
+        if let Some(index) = super::load_records(
+            with_index,
+            || {
+                fs::read(index_path(root))
+                    .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e.to_string()))
+            },
+            |bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Tree::new,
+        )? {
+            repo.index = index;
         }
         Ok(repo)
     }
@@ -3006,7 +3088,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary a13ebe6ed3414b1d9afac570c0556dcf404d0eaef5443ab6c7e54effb4a5da18 Apply index_action to the on-disk fixture index and decode gitlink cache records.
+    // verus-boundary 15a6bdcd40d313eb37a2ec90d361f52371cd22d2c37bb3f9e4526473b2ea4fe3 Apply index_action and persist the gitlink fields validated by cache_record after native comma splitting.
     fn update_index(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let args: Vec<_> = a[1..].iter().filter(|v| **v != "--").copied().collect();
         use super::IndexAction;
@@ -3026,14 +3108,12 @@ mod runtime {
             }
             IndexAction::Add => {
                 let parts: Vec<_> = args[2].split(',').collect();
-                if parts.len() != 3 || parts[0] != "160000" {
-                    return Err("unsupported fixture cacheinfo".into());
-                }
+                let (mode, oid, path) = super::cache_record(&parts)?;
                 repo.index.insert(
-                    parts[2].into(),
+                    path.into(),
                     Entry {
-                        mode: parts[0].into(),
-                        oid: parts[1].into(),
+                        mode: mode.into(),
+                        oid: oid.into(),
                     },
                 );
             }
