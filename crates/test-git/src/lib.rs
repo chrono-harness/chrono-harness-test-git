@@ -625,6 +625,48 @@ pub fn valid_reflog(args: &[&str]) -> (valid: bool)
         && args[1] == "show" && args[2] == "--format=%H"
 }
 
+pub fn newest_first<T>(mut entries: Vec<T>) -> (result: Vec<T>)
+    ensures result.len() == entries.len(),
+        forall|k: int| 0 <= k < entries.len() ==> #[trigger] result[k] == entries[entries.len() - 1 - k],
+{
+    entries.reverse();
+    entries
+}
+
+pub fn checkout_hook<M, C, E>(file: bool, mode: M, call: C) -> (out: Result<Option<i32>, E>)
+    where M: FnOnce() -> Result<u32, E>, C: FnOnce([&'static str; 3]) -> Result<Option<i32>, E>,
+    requires
+        file ==> mode.requires(()),
+        call.requires((["fixture-old", "fixture-new", "1"],)),
+    ensures if !file { out == Ok(None) }
+        else { (exists|e:E| #[trigger] mode.ensures((), Err(e)) && out == Err(e)) ||
+            exists|m:u32| #[trigger] mode.ensures((), Ok(m)) &&
+                (if m & 0o111 == 0 { out == Ok(None) }
+                else { call.ensures((["fixture-old", "fixture-new", "1"],),out) }) },
+{
+    if !file { return Ok(None); }
+    let permissions = mode()?;
+    if permissions & 0o111 == 0 { return Ok(None); }
+    call(["fixture-old", "fixture-new", "1"])
+}
+
+pub fn hook_streams<O, E, W>(stdout: Vec<u8>, stderr: Vec<u8>, success: bool, code: Option<i32>, write_out: O, write_err: E)
+    -> (out: Result<Option<i32>, W>)
+    where O: FnOnce(Vec<u8>) -> Result<(), W>, E: FnOnce(Vec<u8>) -> Result<(), W>,
+    requires write_out.requires((stdout,)),
+        write_out.ensures((stdout,),Ok(())) ==> write_err.requires((stderr,)),
+    ensures match out {
+        Err(e) => write_out.ensures((stdout,), Err(e)) ||
+            (write_out.ensures((stdout,), Ok(())) && write_err.ensures((stderr,), Err(e))),
+        Ok(status) => write_out.ensures((stdout,), Ok(())) && write_err.ensures((stderr,), Ok(()))
+            && status == if success { None } else { Some(match code { Some(n) => n, None => 128i32 }) },
+    },
+{
+    write_out(stdout)?;
+    write_err(stderr)?;
+    if success { Ok(None) } else { Ok(Some(match code { Some(n) => n, None => 128 })) }
+}
+
 pub fn reads_input(arg: &str, batch: bool) -> (read: bool)
     ensures read == (batch || arg@ == "--pathspec-from-file=-"@ || arg@ == "apply"@),
 {
@@ -4027,7 +4069,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 7f936f19064897aa3d5a1bc946ca162f62b8bf0e9fd18844925479aa2f2e20eb Decode the stored reflog for valid_reflog queries and render entries newest first.
+    // verus-boundary 9ca2e91dfc58779582dc4444bda7e9e69b8196486088b29b4dbe7d2965245046 Read and decode native reflog data for valid_reflog and render the sequence returned by newest_first.
     fn reflog(root: &Path, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
@@ -4037,7 +4079,7 @@ mod runtime {
         let bytes =
             fs::read(metadata(root).join("fixture-reflog.json")).map_err(|e| e.to_string())?;
         let entries: Vec<String> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        for oid in entries.iter().rev() {
+        for oid in super::newest_first(entries) {
             out.extend_from_slice(format!("{oid}\n").as_bytes());
         }
 
@@ -4078,38 +4120,36 @@ mod runtime {
 
     // The model only supplies interfaces used by the registered snapshot, event,
     // source-custody and lifecycle cases. It never discovers or executes Git.
-    // verus-boundary 194f7b87f9189d1a35569bef7382ffbdba6c36bde25f4c5960fcb37057a86afd Run the fixture checkout hook with native permissions, file descriptors and exit status.
+    // verus-boundary 5d23be5fdd3b38d09f2c566b417e281d0370da77f7619acc5257f3c6523ffbe7 Supply mode and process observations to checkout_hook and forward the selected bytes and status through hook_streams.
     fn run_hook(root: &Path) -> Result<(), String> {
         let path = common(root).join("hooks/post-checkout");
-        if path.is_file()
-            && fs::metadata(&path)
-                .map_err(|e| e.to_string())?
-                .permissions()
-                .mode()
-                & 0o111
-                != 0
-        {
-            let mut command = std::process::Command::new(path);
-            command
-                .current_dir(root)
-                .args(["fixture-old", "fixture-new", "1"]);
-            // This external command mock has no local capability scopes. Its
-            // native hook inherits the already inheritable opaque descriptors
-            // and their environment binding, as an ordinary Git child does.
-            let output = command.output().map_err(|e| e.to_string())?;
-            use std::io::Write;
-            io::stdout()
-                .write_all(&output.stdout)
-                .map_err(|e| e.to_string())?;
-            io::stderr()
-                .write_all(&output.stderr)
-                .map_err(|e| e.to_string())?;
-            if !output.status.success() {
-                return Err(format!(
-                    "fixture hook exit:{}",
-                    output.status.code().unwrap_or(128)
-                ));
-            }
+        let status = super::checkout_hook(
+            path.is_file(),
+            || {
+                fs::metadata(&path)
+                    .map(|m| m.permissions().mode())
+                    .map_err(|e| e.to_string())
+            },
+            |args| {
+                let mut command = std::process::Command::new(&path);
+                command.current_dir(root).args(args);
+                // This external command mock has no local capability scopes. Its
+                // native hook inherits the already inheritable opaque descriptors
+                // and their environment binding, as an ordinary Git child does.
+                let output = command.output().map_err(|e| e.to_string())?;
+                use std::io::Write;
+                super::hook_streams(
+                    output.stdout,
+                    output.stderr,
+                    output.status.success(),
+                    output.status.code(),
+                    |bytes| io::stdout().write_all(&bytes).map_err(|e| e.to_string()),
+                    |bytes| io::stderr().write_all(&bytes).map_err(|e| e.to_string()),
+                )
+            },
+        )?;
+        if let Some(code) = status {
+            return Err(format!("fixture hook exit:{code}"));
         }
         Ok(())
     }

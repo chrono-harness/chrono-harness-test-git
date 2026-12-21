@@ -544,6 +544,109 @@ fn linked_checkout_inventory_distinguishes_locked_missing_and_repaired_paths() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn reflog_lists_head_changes_newest_first_without_repeating_equal_heads() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    let log = ["reflog", "show", "--format=%H"];
+    assert_eq!(run(&log), Ok(vec![]));
+    run(&["commit", "-m", "base"]).unwrap();
+    let base = run(&["rev-parse", "HEAD"]).unwrap();
+    run(&["branch", "same"]).unwrap();
+    assert_eq!(run(&log).unwrap(), base);
+    run(&["commit", "-m", "second"]).unwrap();
+    let second = run(&["rev-parse", "HEAD"]).unwrap();
+    let expected = [second, base].concat();
+    assert_eq!(run(&log).unwrap(), expected);
+    assert_eq!(
+        run(&["reflog", "show", "--format=%H", "HEAD"]).unwrap(),
+        expected
+    );
+    assert!(
+        run(&["reflog", "show", "--format=%H", "same"])
+            .unwrap_err()
+            .starts_with("unhandled fixture reflog")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn checkout_hook_mock_preserves_arguments_binary_streams_and_first_error() {
+    use std::cell::Cell;
+    let forbidden = |_| -> Result<Option<i32>, &'static str> { panic!("unexpected hook") };
+    assert_eq!(
+        git::checkout_hook(false, || panic!("unexpected stat"), forbidden),
+        Ok(None)
+    );
+    assert_eq!(git::checkout_hook(true, || Ok(0o644), forbidden), Ok(None));
+    assert_eq!(
+        git::checkout_hook(true, || Err("stat"), forbidden),
+        Err("stat")
+    );
+    let run = |mode, success, code| {
+        let order = Cell::new(0);
+        let status = git::checkout_hook(
+            true,
+            || Ok::<_, &'static str>(mode),
+            |args| {
+                assert_eq!(args, ["fixture-old", "fixture-new", "1"]);
+                git::hook_streams(
+                    vec![0, 255],
+                    vec![254],
+                    success,
+                    code,
+                    |bytes| {
+                        assert_eq!(order.replace(1), 0);
+                        assert_eq!(bytes, [0, 255]);
+                        Ok(())
+                    },
+                    |bytes| {
+                        assert_eq!(order.replace(2), 1);
+                        assert_eq!(bytes, [254]);
+                        Ok(())
+                    },
+                )
+            },
+        );
+        assert_eq!(order.get(), 2);
+        status
+    };
+    assert_eq!(run(0o100, true, Some(0)), Ok(None));
+    assert_eq!(run(0o010, false, Some(17)), Ok(Some(17)));
+    assert_eq!(run(0o001, false, None), Ok(Some(128)));
+    assert_eq!(
+        git::checkout_hook(true, || Ok(0o755), |_| Err("spawn")),
+        Err("spawn")
+    );
+    assert_eq!(
+        git::hook_streams(
+            vec![],
+            vec![],
+            false,
+            Some(1),
+            |_| Err("stdout"),
+            |_| panic!("unexpected stderr")
+        ),
+        Err("stdout")
+    );
+    assert_eq!(
+        git::hook_streams(
+            vec![],
+            vec![],
+            false,
+            Some(1),
+            |_| Ok(()),
+            |_| Err("stderr")
+        ),
+        Err("stderr")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
