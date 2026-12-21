@@ -350,6 +350,80 @@ fn reference_queries_distinguish_exact_prefix_and_component_suffix() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn diff_selects_paths_and_rejects_writing_unresolved_patch_conflicts() {
+    let root = tempfile::tempdir().unwrap();
+    let call = |args: &[&str], input: &[u8]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, input)
+    };
+    let run = |args: &[&str]| call(args, &[]).unwrap();
+    let stage = |contents: &[u8]| {
+        std::fs::write(root.path().join("item"), contents).unwrap();
+        run(&["add", "item"]);
+    };
+    run(&["init"]);
+    stage(b"base");
+    run(&["commit", "-m", "base"]);
+    stage(b"next");
+    let tree = String::from_utf8(run(&["write-tree"])).unwrap();
+    let next = tree.trim_end();
+    assert_eq!(
+        run(&["diff", "--name-only", "-z", "--cached", "HEAD"]),
+        b"item\0"
+    );
+    assert_eq!(
+        run(&["diff", "--name-only", "HEAD", next, "--", "item"]),
+        b"item\n"
+    );
+    assert!(run(&["diff", "HEAD", next, "--", "other"]).is_empty());
+    assert!(run(&["diff", "HEAD", "HEAD"]).is_empty());
+    assert!(
+        call(&["diff", "HEAD", next], &[])
+            .unwrap_err()
+            .starts_with("unsupported fixture diff")
+    );
+    assert!(
+        call(&["diff", "HEAD"], &[])
+            .unwrap_err()
+            .starts_with("unsupported fixture diff")
+    );
+    let patch = run(&["diff", "--binary", "--name-only", "HEAD", next]);
+    let apply = ["apply", "--3way", "--index", "--binary", "-"];
+    stage(b"diverged");
+    assert_eq!(call(&apply, &patch), Err("fixture apply conflict".into()));
+    assert_eq!(
+        call(&["write-tree"], &[]),
+        Err("fixture index has unmerged entries".into())
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("item")).unwrap(),
+        b"diverged"
+    );
+    run(&["read-tree", "HEAD"]);
+    assert_eq!(call(&apply, &patch), Ok(vec![]));
+    assert_eq!(call(&apply, &patch), Ok(vec![]));
+    assert_eq!(run(&["write-tree"]), tree.as_bytes());
+    assert_eq!(std::fs::read(root.path().join("item")).unwrap(), b"next");
+    std::fs::remove_file(root.path().join("item")).unwrap();
+    run(&["add", "-A"]);
+    let mut deleted = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--diff-filter=D",
+        "--",
+        "item",
+    ];
+    assert_eq!(run(&deleted), b"item\0");
+    deleted[8] = "other";
+    assert!(run(&deleted).is_empty());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

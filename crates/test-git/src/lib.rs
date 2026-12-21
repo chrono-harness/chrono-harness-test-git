@@ -1083,6 +1083,65 @@ pub const COMMENT: u8 = 35;
 pub const CR: u8 = 13;
 pub const LF: u8 = 10;
 
+pub fn deletion_query(a: &[&str]) -> (yes: bool)
+    ensures yes == (a.len() == 9 && a[1]@ == "--cached"@ && a[2]@ == "--name-only"@ &&
+        a[3]@ == "-z"@ && a[4]@ == "--no-renames"@ && a[5]@ == "--ignore-submodules=none"@ &&
+        a[6]@ == "--diff-filter=D"@ && a[7]@ == "--"@),
+{
+    a.len() == 9 && a[1] == "--cached" && a[2] == "--name-only" && a[3] == "-z" &&
+        a[4] == "--no-renames" && a[5] == "--ignore-submodules=none" &&
+        a[6] == "--diff-filter=D" && a[7] == "--"
+}
+
+pub fn deleted_path(present: bool, path: &[u8], selector: &[u8]) -> (show: bool)
+    ensures ({
+        let end = after_last_non_slash(selector@, 0, selector.len() as int);
+        show == (!present && (path@ == selector@ || (end < path.len()
+            && path@.take(end) == selector@.take(end) && path@[end] == SLASH)))
+    }),
+{
+    !present && literal_path(path, selector)
+}
+
+pub enum DiffTarget { Working, Revision, Index, Invalid }
+
+pub fn diff_target(revisions: usize, cached: bool) -> (target: DiffTarget)
+    ensures target == if revisions == 0 { DiffTarget::Working }
+        else if revisions == 2 { DiffTarget::Revision }
+        else if cached { DiffTarget::Index }
+        else { DiffTarget::Invalid },
+{
+    if revisions == 0 { DiffTarget::Working }
+    else if revisions == 2 { DiffTarget::Revision }
+    else if cached { DiffTarget::Index }
+    else { DiffTarget::Invalid }
+}
+
+pub enum DiffRow { Skip, Patch, Name(u8), Invalid }
+
+pub fn diff_row<F: FnOnce() -> bool>(same: bool, include: F, binary: bool, names: bool, nul: bool)
+    -> (row: DiffRow)
+    requires !same ==> include.requires(()),
+    ensures match row {
+        DiffRow::Skip => same || include.ensures((), false),
+        DiffRow::Patch => !same && include.ensures((), true) && binary,
+        DiffRow::Name(end) => !same && include.ensures((), true) && !binary && names &&
+            end == if nul { 0u8 } else { 10u8 },
+        DiffRow::Invalid => !same && include.ensures((), true) && !binary && !names,
+    },
+{
+    if same || !include() { DiffRow::Skip }
+    else if binary { DiffRow::Patch }
+    else if names { DiffRow::Name(if nul { 0 } else { 10 }) }
+    else { DiffRow::Invalid }
+}
+
+pub fn reject_conflicts(unmerged: usize, diagnostic: &'static str) -> (out: Result<(), &'static str>)
+    ensures out == if unmerged == 0 { Ok(()) } else { Err(diagnostic) },
+{
+    if unmerged > 0 { Err(diagnostic) } else { Ok(()) }
+}
+
 pub enum DiffSource { Index, Hidden, Worktree }
 
 pub fn diff_source(cached: bool, flag: Option<&str>) -> (source: DiffSource)
@@ -3186,7 +3245,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary ca3a6e6aafeaab75cd1cb5a3cc049783117d39554a075f2ce668a4c539a744fb Decode fixture patch bytes and apply apply_change outcomes to objects, index and unmerged records.
+    // verus-boundary ee5bfc5b28776836f260fcbcbcf310e75ac15aa440f59c6169cadfc4df6d2d1b Decode patch bytes, persist apply_change outcomes and pass the saved conflict count to reject_conflicts.
     fn apply_patch(root: &Path, repo: &mut Repository, input: &[u8]) -> Result<Vec<u8>, String> {
         // Opaque command-boundary fixture data, produced by this same
         // mock's diff. Production forwards these original bytes unchanged.
@@ -3216,9 +3275,7 @@ mod runtime {
         }
         repo.unmerged = conflicts;
         save(root, repo)?;
-        if !repo.unmerged.is_empty() {
-            return Err("fixture apply conflict".into());
-        }
+        super::reject_conflicts(repo.unmerged.len(), "fixture apply conflict")?;
 
         Ok(Vec::new())
     }
@@ -3690,11 +3747,9 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 3b0608e9b0850de108bc0f520cb2e606b77e5cd80cb7fe673c7bac68b76a637c Serialize the index to object storage and report unmerged records.
+    // verus-boundary ca7005500712e3d8fad5af731cf14bf26a166132601b4942dd1d872313a864fc Observe unmerged records and serialize the index to storage only after reject_conflicts succeeds.
     fn write_tree(root: &Path, repo: &mut Repository) -> Result<Vec<u8>, String> {
-        if !repo.unmerged.is_empty() {
-            return Err("fixture index has unmerged entries".into());
-        }
+        super::reject_conflicts(repo.unmerged.len(), "fixture index has unmerged entries")?;
         let bytes = serde_json::to_vec(&repo.index).unwrap();
         let oid = hash("tree", &bytes, repo.width);
         repo.trees.insert(oid.clone(), repo.index.clone());
@@ -3752,22 +3807,12 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary b2359a7550f385b334e880246f580ea8b78a23aad774e889f20144fec953e2be Read working files and tree records to emit names or serialized binary patch bytes.
+    // verus-boundary cda62455157f2023dcf882b36de51fdcfa6a9e07c1dc418ed899ccef852cef9f Read tree objects and path selectors for deletion_query, deleted_path and diff_target, then render diff_row outputs or serialize patch bytes.
     fn diff(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        use super::{DiffRow, DiffTarget};
         let mut out = Vec::new();
 
-        if a.len() == 9
-            && a[1..8]
-                == [
-                    "--cached",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    "--ignore-submodules=none",
-                    "--diff-filter=D",
-                    "--",
-                ]
-        {
+        if super::deletion_query(a) {
             let empty = Tree::new();
             let before = if repo.head.is_empty() {
                 &empty
@@ -3775,9 +3820,11 @@ mod runtime {
                 tree(repo, "HEAD")?
             };
             for path in before.keys() {
-                if !repo.index.contains_key(path)
-                    && super::literal_path(path.as_bytes(), a[8].as_bytes())
-                {
+                if super::deleted_path(
+                    repo.index.contains_key(path),
+                    path.as_bytes(),
+                    a[8].as_bytes(),
+                ) {
                     out.extend_from_slice(path.as_bytes());
                     out.push(0);
                 }
@@ -3790,9 +3837,10 @@ mod runtime {
             .filter(|v| !v.starts_with('-'))
             .copied()
             .collect();
-        if revisions.is_empty() {
-            out = changed_paths(root, repo, tree(repo, "HEAD")?, a.contains(&"--cached"))?
-                .into_bytes();
+        let cached = a.contains(&"--cached");
+        let target = super::diff_target(revisions.len(), cached);
+        if matches!(target, DiffTarget::Working) {
+            out = changed_paths(root, repo, tree(repo, "HEAD")?, cached)?.into_bytes();
         } else {
             let get = |name: &str| {
                 repo.trees
@@ -3801,42 +3849,48 @@ mod runtime {
                     .ok_or_else(|| format!("missing fixture tree {name}"))
             };
             let before = get(revisions[0])?;
-            let after = if revisions.len() == 2 {
-                get(revisions[1])?
-            } else if a.contains(&"--cached") {
-                &repo.index
-            } else {
-                return Err(format!("unsupported fixture diff {a:?}"));
+            let after = match target {
+                DiffTarget::Revision => get(revisions[1])?,
+                DiffTarget::Index => &repo.index,
+                _ => return Err(format!("unsupported fixture diff {a:?}")),
             };
             let mut patch = Vec::new();
+            let binary = a.contains(&"--binary");
+            let names = a.contains(&"--name-only");
+            let nul = a.contains(&"-z");
+            let paths = a.get(stop + 1..).unwrap_or_default();
             for path in before
                 .keys()
                 .chain(after.keys())
                 .collect::<std::collections::BTreeSet<_>>()
             {
-                if before.get(path) == after.get(path)
-                    || (stop < a.len() - 1 && !a[stop + 1..].contains(&path.as_str()))
-                {
-                    continue;
-                }
-                if a.contains(&"--binary") {
-                    let bytes = after
-                        .get(path)
-                        .map(|e| fs::read(common(root).join("objects").join(&e.oid)))
-                        .transpose()
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or_default();
-                    patch.push((
-                        path.clone(),
-                        before.get(path).cloned(),
-                        after.get(path).cloned(),
-                        bytes,
-                    ));
-                } else if a.contains(&"--name-only") {
-                    out.extend_from_slice(path.as_bytes());
-                    out.push(if a.contains(&"-z") { 0 } else { b'\n' });
-                } else {
-                    return Err(format!("unsupported fixture diff {a:?}"));
+                match super::diff_row(
+                    before.get(path) == after.get(path),
+                    || paths.is_empty() || paths.contains(&path.as_str()),
+                    binary,
+                    names,
+                    nul,
+                ) {
+                    DiffRow::Skip => continue,
+                    DiffRow::Patch => {
+                        let bytes = after
+                            .get(path)
+                            .map(|e| fs::read(common(root).join("objects").join(&e.oid)))
+                            .transpose()
+                            .map_err(|e| e.to_string())?
+                            .unwrap_or_default();
+                        patch.push((
+                            path.clone(),
+                            before.get(path).cloned(),
+                            after.get(path).cloned(),
+                            bytes,
+                        ));
+                    }
+                    DiffRow::Name(end) => {
+                        out.extend_from_slice(path.as_bytes());
+                        out.push(end);
+                    }
+                    DiffRow::Invalid => return Err(format!("unsupported fixture diff {a:?}")),
                 }
             }
             if !patch.is_empty() {
