@@ -647,6 +647,73 @@ fn checkout_hook_mock_preserves_arguments_binary_streams_and_first_error() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn index_listing_filters_before_directory_collapse_and_prioritizes_stage() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[]).unwrap()
+    };
+    run(&["init"]);
+    for name in ["known", "other", "skip"] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+    }
+    for path in [
+        "known/item",
+        "known/more",
+        "other/a",
+        "other/b",
+        "skip/file",
+    ] {
+        std::fs::write(root.path().join(path), b"contents").unwrap();
+    }
+    run(&["add", "known/item"]);
+    run(&["update-index", "--skip-worktree", "known/item"]);
+    assert_eq!(run(&["ls-files", "-v", "-z"]), b"S known/item\0");
+    let stage = run(&["ls-files", "--stage", "-v"]);
+    assert!(stage.starts_with(b"100644 "));
+    assert!(stage.ends_with(b" 0\tknown/item\n"));
+    assert_eq!(run(&["ls-files", "--unmerged", "--stage"]), b"");
+    assert_eq!(
+        run(&[
+            "ls-files",
+            "--others",
+            "--directory",
+            "--",
+            ".",
+            ":(top,exclude,literal)skip/file"
+        ]),
+        b"known/more\nother/\n"
+    );
+    assert_eq!(
+        run(&["ls-files", "--others", "--", "other/"]),
+        b"other/a\nother/b\n"
+    );
+    assert_eq!(
+        run(&["ls-files", "--others", "--", "known/more"]),
+        b"known/more\n"
+    );
+    assert_eq!(
+        run(&[
+            "ls-files",
+            "--",
+            "known/item",
+            " :(top,exclude,literal)known"
+        ]),
+        b"known/item\n"
+    );
+    assert_eq!(
+        run(&[
+            "ls-files",
+            "--",
+            "known/item",
+            ":(top,exclude,literal)known"
+        ]),
+        b""
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
