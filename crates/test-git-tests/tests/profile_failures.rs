@@ -234,6 +234,46 @@ fn profile_terminal_failures_preserve_process_responses_and_delegation() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn drift_requires_a_successful_read_and_output_before_replacement() {
+    use policy::finish_drift;
+    let rejected = finish_drift::<Vec<u8>, u8, _, _>(
+        Err("original".into()),
+        |_| panic!("unexpected output"),
+        || panic!("unexpected replacement"),
+    );
+    assert_eq!(rejected, Ok(Some(("original".into(), 93))));
+    let broken = finish_drift(
+        Ok(vec![0u8, 255]),
+        |data| {
+            assert_eq!(data, [0, 255]);
+            Err(7)
+        },
+        || panic!("unexpected replacement"),
+    );
+    assert_eq!(broken, Err(7));
+    for result in [Ok(()), Err(8)] {
+        let emitted = std::cell::Cell::new(false);
+        let replaced = std::cell::Cell::new(false);
+        let actual = finish_drift(
+            Ok(42),
+            |value| {
+                assert_eq!(value, 42);
+                emitted.set(true);
+                Ok(())
+            },
+            || {
+                assert!(emitted.get());
+                replaced.set(true);
+                result
+            },
+        );
+        assert!(replaced.get());
+        assert_eq!(actual, result.map(|_| None));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn registered_environments_preserve_raw_inputs_and_first_error() {
     use std::os::unix::ffi::OsStrExt;
     use std::{ffi::OsStr, fs, process::Command};
