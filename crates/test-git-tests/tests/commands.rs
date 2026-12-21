@@ -1028,6 +1028,79 @@ fn transfer_targets_keep_ref_updates_conditional_on_lease_and_ancestry() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn clone_modes_keep_selected_heads_checkout_and_depth_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |path: &std::path::Path, args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(path.into(), &argv, &[])
+    };
+    run(
+        root,
+        &["init", "source", "-b", "separate", "--initial-branch=work"],
+    )
+    .unwrap();
+    let source = root.join("source");
+    assert_eq!(
+        run(&source, &["branch", "--show-current"]).unwrap(),
+        b"work\n"
+    );
+    std::fs::write(source.join("item"), b"base").unwrap();
+    run(&source, &["add", "item"]).unwrap();
+    run(&source, &["commit", "-m", "first"]).unwrap();
+    run(&source, &["branch", "saved"]).unwrap();
+    let first = run(&source, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::write(source.join("item"), b"tip").unwrap();
+    run(&source, &["commit", "-am", "tip"]).unwrap();
+    let tip = run(&source, &["rev-parse", "HEAD"]).unwrap();
+    let url = format!("file://{}", source.display());
+    run(root, &["clone", "-b", "saved", &url, "selected"]).unwrap();
+    assert_eq!(std::fs::read(root.join("selected/item")).unwrap(), b"base");
+    assert_eq!(
+        run(&root.join("selected"), &["rev-parse", "HEAD"]).unwrap(),
+        first
+    );
+    assert_eq!(
+        run(
+            &root.join("selected"),
+            &["rev-parse", "refs/remotes/origin/work"]
+        )
+        .unwrap(),
+        tip
+    );
+    run(root, &["clone", "--bare", &url, "bare"]).unwrap();
+    assert!(!root.join("bare/item").exists());
+    assert!(root.join("bare/objects").is_dir());
+    assert_eq!(
+        run(&root.join("bare"), &["rev-parse", "--is-bare-repository"]).unwrap(),
+        b"true\n"
+    );
+    run(root, &["clone", "--no-checkout", &url, "empty"]).unwrap();
+    assert!(!root.join("empty/item").exists());
+    assert_eq!(
+        run(&root.join("empty"), &["rev-parse", "HEAD"]).unwrap(),
+        tip
+    );
+    run(root, &["clone", "--depth=1", &url, "one"]).unwrap();
+    assert_eq!(std::fs::read(root.join("one/.git/shallow")).unwrap(), tip);
+    assert_eq!(std::fs::read(root.join("one/item")).unwrap(), b"tip");
+    let old = std::str::from_utf8(&first).unwrap().trim_end();
+    assert!(run(&root.join("one"), &["cat-file", "-e", old]).is_err());
+    assert!(
+        run(
+            &root.join("one"),
+            &["show-ref", "--hash", "refs/remotes/origin/saved"]
+        )
+        .is_err()
+    );
+    assert_eq!(
+        run(root, &["clone", "--depth", "0", &url, "invalid"]),
+        Err("fixture clone depth must be positive".into())
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
