@@ -896,6 +896,80 @@ fn automatic_staging_and_commit_tree_preserve_tracked_paths_and_parent_order() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn revision_suffixes_select_parents_and_index_reads_use_staged_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    std::fs::write(root.path().join("a"), b"first").unwrap();
+    run(&["add", "a"]).unwrap();
+    run(&["commit", "-m", "first"]).unwrap();
+    let first = run(&["rev-parse", "HEAD"]).unwrap();
+    run(&["commit", "-m", "second"]).unwrap();
+    for name in ["HEAD^", "HEAD^1", "HEAD~", "HEAD~bad", "HEAD^1^{commit}"] {
+        assert_eq!(run(&["rev-parse", name]).unwrap(), first);
+    }
+    assert_eq!(
+        run(&["rev-parse", "HEAD~0"]).unwrap(),
+        run(&["rev-parse", "HEAD"]).unwrap()
+    );
+    assert!(run(&["rev-parse", "HEAD^2"]).is_err());
+    assert!(run(&["rev-parse", "HEAD^x"]).is_err());
+    std::fs::write(root.path().join("a"), b"second").unwrap();
+    run(&["add", "a"]).unwrap();
+    assert_eq!(run(&["cat-file", "blob", ":a"]).unwrap(), b"second");
+    assert_eq!(run(&["cat-file", "blob", "HEAD:a"]).unwrap(), b"first");
+    assert_eq!(
+        run(&["cat-file", "commit", "HEAD:a"]),
+        Err("wrong fixture object type".into())
+    );
+    let tree = String::from_utf8(run(&["rev-parse", "HEAD^{tree}"]).unwrap()).unwrap();
+    let blob = String::from_utf8(run(&["rev-parse", "HEAD:a"]).unwrap()).unwrap();
+    for source in ["HEAD", tree.trim_end()] {
+        assert_eq!(
+            run(&["ls-tree", "-z", source, "--", "a"]).unwrap(),
+            format!("100644 blob {}\ta\0", blob.trim_end()).as_bytes()
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn batch_queries_ignore_empty_records_and_preserve_binary_content() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], input: &[u8]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, input)
+    };
+    run(&["init"], &[]).unwrap();
+    std::fs::write(root.path().join("a"), b"a\0b").unwrap();
+    run(&["add", "a"], &[]).unwrap();
+    let blob = String::from_utf8(run(&["rev-parse", ":a"], &[]).unwrap()).unwrap();
+    let oid = blob.trim_end();
+    assert_eq!(
+        run(&["cat-file", "--batch", "-z"], b"\0:a\0\0:absent\0").unwrap(),
+        format!("{oid} blob 3\na\0b\n:absent missing\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["cat-file", "--batch-check"], b"\n:a\n:absent").unwrap(),
+        format!("{oid} blob 3\n:absent missing\n").as_bytes()
+    );
+    assert_eq!(
+        run(
+            &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            b":a"
+        )
+        .unwrap(),
+        format!("{oid} blob\n").as_bytes()
+    );
+    assert!(run(&["cat-file", "--batch", "-x"], b":a").is_err());
+    assert!(run(&["cat-file", "--batch"], b":a\n\xff").is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
