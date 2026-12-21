@@ -2153,10 +2153,85 @@ pub fn append_reflog(head: &[u8], previous: &[u8], empty_log: bool) -> (append: 
     !head.is_empty() && (!same_bytes(head, previous) || empty_log)
 }
 
+fn decimal_suffix(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (forall|j:int| 0 <= j < bytes.len() ==> 48 <= #[trigger] bytes@[j] <= 57),
+{
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> 48 <= #[trigger] bytes@[j] <= 57,
+        decreases bytes.len() - i,
+    {
+        if bytes[i] < b'0' || bytes[i] > b'9' { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn revision_count(parsed: Option<usize>) -> (n: usize)
+    ensures n == match parsed { None => 1usize, Some(n) => n },
+{
+    match parsed { None => 1, Some(value) => value }
+}
+
+fn parent_at<'a,T>(parents: Option<&'a Vec<T>>, index: usize) -> (item: Option<&'a T>)
+    ensures match parents {
+        None => item == None,
+        Some(list) => if index < list.len() { item == Some(&list@[index as int]) } else { item == None },
+    },
+{
+    match parents {
+        Some(list) if index < list.len() => Some(&list[index]),
+        _ => None,
+    }
+}
+
+fn path_tree<'a,T,F>(revision: &str, index: &'a T, lookup: F)
+    -> (selected: Result<&'a T, String>)
+    where F: FnOnce() -> Result<&'a T, String>,
+    requires revision@ != ""@ ==> lookup.requires(()),
+    ensures if revision@ == ""@ { selected == Ok(index) } else { lookup.ensures((), selected) },
+{
+    if revision == "" { Ok(index) } else { lookup() }
+}
+
+fn tree_source<'a,T,F>(direct: Option<&'a T>, lookup: F) -> (chosen: Result<&'a T, String>)
+    where F: FnOnce() -> Result<&'a T, String>,
+    requires direct.is_none() ==> lookup.requires(()),
+    ensures match direct {
+        None => lookup.ensures((), chosen),
+        Some(tree) => chosen == Ok(tree),
+    },
+{
+    match direct { Some(tree) => Ok(tree), None => lookup() }
+}
+
 pub fn parent_slot(one_based: usize) -> (slot: usize)
     ensures slot == if one_based == 0 { 0 } else { one_based - 1 },
 {
     if one_based == 0 { 0 } else { one_based - 1 }
+}
+
+pub enum ObjectRead { Batch(u8), Single, Invalid }
+
+fn object_read(args: &[&str]) -> (request: ObjectRead)
+    ensures ({
+        let mode = argument(args@, 1);
+        request == if (mode == "--batch"@ || (args.len() > 1 && has_prefix(args@[1], "--batch-check")))
+            && (args.len() == 2 || (args.len() == 3 && args@[2]@ == "-z"@)) {
+                ObjectRead::Batch(if args.len() == 3 { 0u8 } else { 10u8 })
+            } else if args.len() == 3 && (mode == "-e"@ || mode == "-t"@ || mode == "-p"@
+                    || mode == "blob"@ || mode == "commit"@) { ObjectRead::Single }
+            else { ObjectRead::Invalid }
+    }),
+{
+    let mode = at(args, 1);
+    let zero = args.len() == 3 && args[2] == "-z";
+    if args.len() > 1 && (mode == "--batch" || literal_prefix(mode.as_bytes(), "--batch-check".as_bytes()))
+        && (args.len() == 2 || zero) {
+        ObjectRead::Batch(batch_query_separator(zero))
+    } else if args.len() == 3 && (mode == "-e" || mode == "-t" || mode == "-p"
+        || mode == "blob" || mode == "commit") { ObjectRead::Single }
+    else { ObjectRead::Invalid }
 }
 
 pub enum BatchRecord {
@@ -2549,29 +2624,26 @@ mod runtime {
         }
         Ok(repo)
     }
-    // verus-boundary f8c3f3fc2ccc413f0d8c7c377ce9001c2e1f03de600c9ea7bbb942ff59705597 Parse native revision suffixes and look up serialized repository parents and refs for parent_slot and ref_name.
+    // verus-boundary 2d6ea11311c353386b1030e0d01403e9519d2eeaa18d5d743ccaacbf9cb4e7b9 Split revision suffixes and look up parents for decimal_suffix, revision_count, parent_slot, parent_at and ref_name.
     fn resolve(repo: &Repository, name: &str) -> String {
         let name = name.trim_end_matches("^{commit}");
         if let Some((base, count)) = name.rsplit_once('~') {
             let mut oid = resolve(repo, base);
-            for _ in 0..count.parse::<usize>().unwrap_or(1) {
-                oid = repo
-                    .parents
-                    .get(&oid)
-                    .and_then(|p| p.first())
+            for _ in 0..super::revision_count(count.parse().ok()) {
+                oid = super::parent_at(repo.parents.get(&oid), 0)
                     .cloned()
                     .unwrap_or_default();
             }
             return oid;
         }
         if let Some((base, count)) = name.rsplit_once('^') {
-            if count.chars().all(|c| c.is_ascii_digit()) {
-                return repo
-                    .parents
-                    .get(&resolve(repo, base))
-                    .and_then(|p| p.get(super::parent_slot(count.parse::<usize>().unwrap_or(1))))
-                    .cloned()
-                    .unwrap_or_default();
+            if super::decimal_suffix(count.as_bytes()) {
+                return super::parent_at(
+                    repo.parents.get(&resolve(repo, base)),
+                    super::parent_slot(super::revision_count(count.parse().ok())),
+                )
+                .cloned()
+                .unwrap_or_default();
             }
         }
         super::ref_name(
@@ -2598,20 +2670,16 @@ mod runtime {
             .ok_or_else(|| format!("missing fixture commit {name}"))
     }
 
-    // verus-boundary a8da3e27e6ef39cc63855c22726029a8175c6d310c3b28ea76c8bc440b02fa80 Read fixture object records for object_kind and commit_object_oid, including index paths.
+    // verus-boundary 162c36a0dd5bc11f22e64a8b5861189e1a12684f1f07249027393976007990fe Read repository references for path_tree, object_kind and commit_object_oid.
     fn object(
         repo: &Repository,
         query: &str,
         apply_replace: bool,
     ) -> Result<(String, &'static str), String> {
         if let Some((revision, path)) = query.split_once(':') {
-            let e = (if revision.is_empty() {
-                &repo.index
-            } else {
-                tree(repo, revision)?
-            })
-            .get(path)
-            .ok_or("missing fixture path")?;
+            let e = super::path_tree(revision, &repo.index, || tree(repo, revision))?
+                .get(path)
+                .ok_or("missing fixture path")?;
             return Ok((e.oid.clone(), "blob"));
         }
         use super::ObjectKind;
@@ -3275,17 +3343,13 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 7b585091755f3bff963c2a4692300c7efa6db827fa054c519bcca0b46d6f6208 Read and render tree_query results with literal_path filtering.
+    // verus-boundary ad2f5a31bfeb2d41718afe089852cf85845c17e3b6776b6d2f963bf157139ce7 Read and render tree_source results after tree_query with literal_path filtering.
     fn ls_tree(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
         let (revision, selected) =
             super::tree_query(a).ok_or_else(|| format!("unhandled ls-tree {a:?}"))?;
-        let snapshot = repo
-            .trees
-            .get(revision)
-            .map(Ok)
-            .unwrap_or_else(|| tree(repo, revision))?;
+        let snapshot = super::tree_source(repo.trees.get(revision), || tree(repo, revision))?;
         for (path, e) in snapshot {
             if selected.is_some_and(|s| !super::literal_path(path.as_bytes(), s.as_bytes())) {
                 continue;
@@ -3296,7 +3360,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary b7121d76aa7407d8c1fba9753b2d9c3112d51af144ff531aa56c15f8a82a20a9 Read object files and emit batch_record or cat_file_output bytes to the caller.
+    // verus-boundary baec9b4cdf1e4f923391ab0d71c539561abd247b0a94e67800550eaadf496ebc Decode and read objects for object_read, batch_record and cat_file_output and write their selected bytes.
     fn cat_file(
         root: &Path,
         repo: &mut Repository,
@@ -3306,54 +3370,54 @@ mod runtime {
     ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
-        if a.get(1)
-            .is_some_and(|s| *s == "--batch" || s.starts_with("--batch-check"))
-            && (a.len() == 2 || (a.len() == 3 && a[2] == "-z"))
-        {
-            use super::BatchRecord;
-            let separator = super::batch_query_separator(a.contains(&"-z"));
-            for query in input.split(|b| *b == separator).filter(|s| !s.is_empty()) {
-                let query = std::str::from_utf8(query).map_err(|e| e.to_string())?;
-                let found =
-                    object(repo, query, !no_replace_objects)
-                        .ok()
-                        .and_then(|(oid, kind)| {
-                            fs::read(common(root).join("objects").join(&oid))
-                                .ok()
-                                .map(|bytes| (oid, kind, bytes))
-                        });
-                match (super::batch_record(a[1], found.is_some()), found) {
-                    (BatchRecord::Type, Some((oid, kind, _))) => {
-                        out.extend_from_slice(format!("{oid} {kind}\n").as_bytes());
-                    }
-                    (
-                        record @ (BatchRecord::Size | BatchRecord::Content),
-                        Some((oid, kind, bytes)),
-                    ) => {
-                        out.extend_from_slice(format!("{oid} {kind} {}\n", bytes.len()).as_bytes());
-                        if let BatchRecord::Content = record {
-                            out.extend_from_slice(&bytes);
-                            out.push(b'\n');
+        match super::object_read(a) {
+            super::ObjectRead::Batch(separator) => {
+                use super::BatchRecord;
+                for query in input.split(|b| *b == separator).filter(|s| !s.is_empty()) {
+                    let query = std::str::from_utf8(query).map_err(|e| e.to_string())?;
+                    let found =
+                        object(repo, query, !no_replace_objects)
+                            .ok()
+                            .and_then(|(oid, kind)| {
+                                fs::read(common(root).join("objects").join(&oid))
+                                    .ok()
+                                    .map(|bytes| (oid, kind, bytes))
+                            });
+                    match (super::batch_record(a[1], found.is_some()), found) {
+                        (BatchRecord::Type, Some((oid, kind, _))) => {
+                            out.extend_from_slice(format!("{oid} {kind}\n").as_bytes());
                         }
+                        (
+                            record @ (BatchRecord::Size | BatchRecord::Content),
+                            Some((oid, kind, bytes)),
+                        ) => {
+                            out.extend_from_slice(
+                                format!("{oid} {kind} {}\n", bytes.len()).as_bytes(),
+                            );
+                            if let BatchRecord::Content = record {
+                                out.extend_from_slice(&bytes);
+                                out.push(b'\n');
+                            }
+                        }
+                        (BatchRecord::Missing, None) => {
+                            out.extend_from_slice(format!("{query} missing\n").as_bytes());
+                        }
+                        _ => unreachable!("batch record differs from object observation"),
                     }
-                    (BatchRecord::Missing, None) => {
-                        out.extend_from_slice(format!("{query} missing\n").as_bytes());
-                    }
-                    _ => unreachable!("batch record differs from object observation"),
                 }
             }
-        } else if a.len() == 3 && matches!(a[1], "-e" | "-t" | "-p" | "blob" | "commit") {
-            let (oid, kind) = object(repo, a[2], !no_replace_objects)?;
-            let output = cat_file_output(a[1], kind).ok_or("wrong fixture object type")?;
-            let bytes =
-                fs::read(common(root).join("objects").join(oid)).map_err(|e| e.to_string())?;
-            match output {
-                CatFileOutput::Silent => {}
-                CatFileOutput::Kind => out = format!("{kind}\n").into_bytes(),
-                CatFileOutput::Bytes => out = bytes,
+            super::ObjectRead::Single => {
+                let (oid, kind) = object(repo, a[2], !no_replace_objects)?;
+                let output = cat_file_output(a[1], kind).ok_or("wrong fixture object type")?;
+                let bytes =
+                    fs::read(common(root).join("objects").join(oid)).map_err(|e| e.to_string())?;
+                match output {
+                    CatFileOutput::Silent => {}
+                    CatFileOutput::Kind => out = format!("{kind}\n").into_bytes(),
+                    CatFileOutput::Bytes => out = bytes,
+                }
             }
-        } else {
-            return Err(format!("unhandled cat-file {a:?}"));
+            super::ObjectRead::Invalid => return Err(format!("unhandled cat-file {a:?}")),
         }
 
         Ok(out)
