@@ -424,6 +424,52 @@ fn diff_selects_paths_and_rejects_writing_unresolved_patch_conflicts() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn index_and_reference_reads_distinguish_absence_from_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    let git = root.path().join(".git");
+    let index = git.join("index");
+    run(&["init", "--initial-branch=work"]).unwrap();
+    run(&["commit", "-m", "empty"]).unwrap();
+    let head = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    let oid = head.trim_end();
+    let cache = |line: &str| run(&["update-index", "--add", "--cacheinfo", line]);
+    for bad in ["160000", "160000,x", "100644,x,item", "160000,x,a,b"] {
+        assert_eq!(cache(bad), Err("unsupported fixture cacheinfo".into()));
+    }
+    cache(&format!("160000,{oid},linked")).unwrap();
+    assert_eq!(run(&["ls-files"]).unwrap(), b"linked\n");
+    std::fs::remove_file(&index).unwrap();
+    assert_eq!(run(&["ls-files"]), Ok(vec![]));
+    std::fs::create_dir(&index).unwrap();
+    let io_error = std::fs::read(&index).unwrap_err().to_string();
+    assert_eq!(run(&["ls-files"]), Err(io_error));
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, b"{").unwrap();
+    assert!(run(&["ls-files"]).unwrap_err().contains("EOF"));
+    std::fs::remove_file(&index).unwrap();
+    let branch = git.join("refs/heads/work");
+    std::fs::remove_file(&branch).unwrap();
+    assert_eq!(
+        run(&["show-ref", "refs/heads/work"]),
+        Err("missing fixture reference".into())
+    );
+    std::fs::create_dir(&branch).unwrap();
+    let io_error = std::fs::read_to_string(&branch).unwrap_err().to_string();
+    assert_eq!(run(&["show-ref", "refs/heads/work"]), Err(io_error));
+    std::fs::remove_dir(&branch).unwrap();
+    std::fs::write(&branch, &head).unwrap();
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), head.as_bytes());
+    std::fs::write(git.join("HEAD"), &head).unwrap();
+    assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"\n");
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), head.as_bytes());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
