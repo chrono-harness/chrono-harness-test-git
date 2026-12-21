@@ -995,6 +995,78 @@ pub fn valid_depth(depth: Option<usize>) -> (ok: bool)
     match depth { Some(n) => n > 0, None => true }
 }
 
+fn transfer_remote<'a>(args: &[&'a str]) -> (remote: Result<&'a str, &'static str>)
+    ensures remote == if args.len() == 0 { Err("missing remote") } else { Ok(args@[0]) },
+{
+    if args.len() == 0 { Err("missing remote") } else { Ok(args[0]) }
+}
+
+fn fetch_spec<'a>(args: &[&'a str]) -> (spec: &'a str)
+    ensures spec == if args.len() > 1 { args@[1] } else { "dev" },
+{
+    if args.len() > 1 { args[1] } else { "dev" }
+}
+
+fn transfer_pair<'a>(raw: &'a str, pair: Option<(&'a str, &'a str)>, fetch: bool)
+    -> (out: (&'a str, &'a str))
+    ensures out == match pair {
+        Some(parts) => parts,
+        None => (raw, if fetch { "FETCH_HEAD" } else { raw }),
+    },
+{
+    match pair {
+        Some(parts) => parts,
+        None => if fetch { (raw, "FETCH_HEAD") } else { (raw, raw) },
+    }
+}
+
+fn track_fetch(to: &str) -> (track: bool)
+    ensures track == (to@ == "FETCH_HEAD"@),
+{
+    to == "FETCH_HEAD"
+}
+
+fn lease_pair<'a>(pair: Option<(&'a str, &'a str)>)
+    -> (r: Result<(&'a str, &'a str), &'static str>)
+    ensures r == match pair { Some(parts) => Ok(parts), None => Err("missing fixture lease") },
+{
+    match pair { Some(parts) => Ok(parts), None => Err("missing fixture lease") }
+}
+
+fn push_branch(to: &str) -> (short: bool)
+    ensures short == !has_prefix(to, "refs/"),
+{
+    !literal_prefix(to.as_bytes(), "refs/".as_bytes())
+}
+
+fn push_flags(args: &[&str]) -> (flags: (bool, bool, bool))
+    ensures
+        flags.0 == (exists|k:int| 0 <= k < args.len() && (#[trigger] args@[k])@ == "--delete"@),
+        flags.1 == (exists|k:int| 0 <= k < args.len() &&
+            ((#[trigger] args@[k])@ == "--force"@ || args@[k]@ == "-f"@)),
+        flags.2 == (exists|k:int| 0 <= k < args.len() && has_prefix(#[trigger] args@[k], "--force-with-lease=")),
+{
+    let mut delete = false;
+    let mut force = false;
+    let mut lease = false;
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(),
+            delete == (exists|k:int| 0 <= k < i && (#[trigger] args@[k])@ == "--delete"@),
+            force == (exists|k:int| 0 <= k < i &&
+                ((#[trigger] args@[k])@ == "--force"@ || args@[k]@ == "-f"@)),
+            lease == (exists|k:int| 0 <= k < i && has_prefix(#[trigger] args@[k], "--force-with-lease=")),
+        decreases args.len() - i,
+    {
+        let arg = args[i];
+        delete = delete || arg == "--delete";
+        force = force || arg == "--force" || arg == "-f";
+        lease = lease || literal_prefix(arg.as_bytes(), "--force-with-lease=".as_bytes());
+        i += 1;
+    }
+    (delete, force, lease)
+}
+
 pub fn lease_allows(reference: &str, target: &str, current: &str, expected: &str) -> (ok: bool)
     ensures ok == (reference@ != target@ || current@ == expected@),
 {
@@ -3973,24 +4045,16 @@ mod runtime {
         )?)
     }
 
-    // verus-boundary ca3b9d8186702ad9342c3fbd99c36e695d8db3841fce84509a2ce8dfb00fbf65 Copy fetch_object_destination files from walk_history, persist fetch_shallow_effect and apply lease_allows and push_effect before updating refs.
+    // verus-boundary 637496e8f77b36839ddf95b919e17bfd0964ffaee63dbeac718fbe978950417d Read and persist object and ref tables for transfer_pair, track_fetch, push_flags, lease_pair, lease_allows, push_effect and ancestry decisions.
     fn transfer(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
-        let args: Vec<_> = a[1..]
-            .iter()
-            .filter(|v| !v.starts_with('-'))
-            .copied()
-            .collect();
-        let name = args.first().ok_or("missing remote")?;
+        let args = super::filtered_args(&a[1..], super::Skip::Options);
+        let name = super::transfer_remote(&args)?;
         let path = remote(repo, name);
         if a[0] == "fetch" {
             let other =
                 load(&path).map_err(|e| format!("unhandled Git fixture command: {a:?}; {e}"))?;
-            let spec = args
-                .get(1)
-                .copied()
-                .unwrap_or("dev")
-                .trim_start_matches('+');
-            let (from, to) = spec.split_once(':').unwrap_or((spec, "FETCH_HEAD"));
+            let spec = super::fetch_spec(&args).trim_start_matches('+');
+            let (from, to) = super::transfer_pair(spec, spec.split_once(':'), true);
             let oid = resolve(&other, from);
             tree(&other, &oid)?;
             let depth = a
@@ -4032,7 +4096,7 @@ mod runtime {
                 );
             }
             repo.refs.insert(to.into(), oid.clone());
-            if to == "FETCH_HEAD" {
+            if super::track_fetch(to) {
                 repo.refs.insert(
                     format!(
                         "refs/remotes/{name}/{}",
@@ -4067,19 +4131,19 @@ mod runtime {
         } else {
             let mut other = load(&path)?;
             import(&path, &mut other, root)?;
+            let (delete, force, has_lease) = super::push_flags(a);
             for spec in &args[1..] {
-                let (from, to) = spec.split_once(':').unwrap_or((spec, spec));
-                let to = if to.starts_with("refs/") {
-                    to.into()
-                } else {
+                let (from, to) = super::transfer_pair(spec, spec.split_once(':'), false);
+                let to = if super::push_branch(to) {
                     format!("refs/heads/{to}")
+                } else {
+                    to.into()
                 };
                 for lease in a
                     .iter()
                     .filter_map(|v| v.strip_prefix("--force-with-lease="))
                 {
-                    let (reference, expected) =
-                        lease.split_once(':').ok_or("missing fixture lease")?;
+                    let (reference, expected) = super::lease_pair(lease.split_once(':'))?;
                     if !super::lease_allows(
                         reference,
                         &to,
@@ -4095,10 +4159,10 @@ mod runtime {
                 }
                 let effect = super::push_effect(
                     from.is_empty(),
-                    a.contains(&"--delete"),
+                    delete,
                     spec.starts_with('+'),
-                    a.contains(&"--force") || a.contains(&"-f"),
-                    a.iter().any(|arg| arg.starts_with("--force-with-lease=")),
+                    force,
+                    has_lease,
                 );
                 let Some(forced) = effect else {
                     other.refs.remove(&to);
