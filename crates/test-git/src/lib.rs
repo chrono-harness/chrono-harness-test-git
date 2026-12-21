@@ -472,6 +472,45 @@ pub fn remote_action(n: usize, op: &str, x: &str, y: &str) -> (result: RemoteAct
     else { RemoteAction::Invalid }
 }
 
+pub enum Skip { Quiet, NoDeref, Options }
+
+pub open spec fn operands<'a>(a: Seq<&'a str>, i: int, skip: Skip, kept: Seq<&'a str>)
+    -> Seq<&'a str>
+    decreases a.len() - i,
+{
+    if i < 0 || i >= a.len() { kept }
+    else {
+        let omit = match skip {
+            Skip::Quiet => a[i]@ == "-q"@,
+            Skip::NoDeref => a[i]@ == "--no-deref"@,
+            Skip::Options => is_option(a[i]),
+        };
+        operands(a, i + 1, skip, if omit { kept } else { kept.push(a[i]) })
+    }
+}
+
+fn filtered_args<'a>(args: &[&'a str], skip: Skip) -> (out: Vec<&'a str>)
+    ensures out@ == operands(args@, 0, skip, Seq::empty()),
+{
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(),
+            operands(args@, 0, skip, Seq::empty()) == operands(args@, i as int, skip, out@),
+        decreases args.len() - i,
+    {
+        let arg = args[i];
+        let omit = match skip {
+            Skip::Quiet => arg == "-q",
+            Skip::NoDeref => arg == "--no-deref",
+            Skip::Options => arg.as_bytes().len() > 0 && arg.as_bytes()[0] == b'-',
+        };
+        if !omit { out.push(arg); }
+        i += 1;
+    }
+    out
+}
+
 pub enum BranchAction { Show, Delete, Rename, Create }
 
 pub fn branch_action(n: usize, op: &str, delete: bool, rename: bool) -> (result: BranchAction)
@@ -486,6 +525,29 @@ pub fn branch_action(n: usize, op: &str, delete: bool, rename: bool) -> (result:
     else { BranchAction::Create }
 }
 
+fn rename_pair<'a>(args: &[&'a str], current: &'a str)
+    -> (pair: Result<(&'a str, &'a str), &'static str>)
+    ensures pair == if args.len() == 1 { Ok((current, args@[0])) }
+        else if args.len() == 2 { Ok((args@[0], args@[1])) }
+        else { Err("unsupported branch rename") },
+{
+    if args.len() == 1 { Ok((current, args[0])) }
+    else if args.len() == 2 { Ok((args[0], args[1])) }
+    else { Err("unsupported branch rename") }
+}
+
+fn renamed_head(current: &str, old: &str) -> (move_head: bool)
+    ensures move_head == (current@ == old@),
+{
+    current == old
+}
+
+fn branch_write<'a>(branch: &'a str) -> (target: Option<&'a str>)
+    ensures target == if branch@ == ""@ { None } else { Some(branch) },
+{
+    if branch == "" { None } else { Some(branch) }
+}
+
 pub enum CheckoutAction { Orphan, Paths(usize), Switch }
 
 pub fn checkout_action(first: &str, separator: Option<usize>) -> (result: CheckoutAction)
@@ -494,6 +556,47 @@ pub fn checkout_action(first: &str, separator: Option<usize>) -> (result: Checko
 {
     if first == "--orphan" { CheckoutAction::Orphan }
     else { match separator { Some(i) => CheckoutAction::Paths(i), None => CheckoutAction::Switch } }
+}
+
+fn path_revision<'a>(args: &[&'a str]) -> (revision: &'a str)
+    ensures revision == if args.len() == 0 || args@[0]@ == "--"@ { "HEAD" } else { args@[0] },
+{
+    if args.len() == 0 || args[0] == "--" { "HEAD" } else { args[0] }
+}
+
+pub open spec fn switch_plan<'a>(a: Seq<&'a str>, i: int, first: Option<&'a str>)
+    -> Result<(&'a str, Option<&'a str>), &'static str>
+    decreases a.len() - i,
+{
+    if i < 0 || i >= a.len() { Ok((match first { Some(s) => s, None => "HEAD" }, None)) }
+    else if a[i]@ == "-b"@ || a[i]@ == "-B"@ || a[i]@ == "-qb"@ || a[i]@ == "-c"@ {
+        if i + 1 == a.len() { Err("missing branch") }
+        else { Ok((if i + 2 < a.len() { a[i+2] } else { "HEAD" }, Some(a[i+1]))) }
+    } else {
+        switch_plan(a, i + 1, if first.is_none() && !is_option(a[i]) { Some(a[i]) } else { first })
+    }
+}
+
+fn switch_target<'a>(a: &[&'a str]) -> (r: Result<(&'a str, Option<&'a str>), &'static str>)
+    ensures r == switch_plan(a@, 0, None),
+{
+    let mut first = None;
+    let mut i = 0usize;
+    while i < a.len()
+        invariant i <= a.len(), switch_plan(a@, 0, None) == switch_plan(a@, i as int, first),
+        decreases a.len() - i,
+    {
+        let arg = a[i];
+        if arg == "-b" || arg == "-B" || arg == "-qb" || arg == "-c" {
+            if i + 1 == a.len() { return Err("missing branch"); }
+            let rev = if i + 2 < a.len() { a[i+2] } else { "HEAD" };
+            return Ok((rev, Some(a[i+1])));
+        }
+        let bytes = arg.as_bytes();
+        if first.is_none() && (bytes.len() == 0 || bytes[0] != b'-') { first = Some(arg); }
+        i += 1;
+    }
+    Ok((match first { Some(s) => s, None => "HEAD" }, None))
 }
 
 pub fn attach_branch(detach: bool, known: bool) -> (attach: bool)
@@ -1727,6 +1830,32 @@ fn is_zero_ref(value: &[u8]) -> (zero: bool)
     true
 }
 
+fn ref_operands<'a>(args: &[&'a str])
+    -> (out: Result<(&'a str, bool, Option<&'a str>, Option<&'a str>), &'static str>)
+    ensures out == if args.len() == 0 || (args@[0]@ == "-d"@ && args.len() == 1) {
+            Err("missing update-ref name")
+        } else {
+            let delete = args@[0]@ == "-d"@;
+            Ok((if delete { args@[1] } else { args@[0] }, delete,
+                if delete || args.len() < 2 { None } else { Some(args@[1]) },
+                if args.len() < 3 { None } else { Some(args@[2]) }))
+        },
+{
+    let delete = args.len() > 0 && args[0] == "-d";
+    let at = if delete { 1usize } else { 0usize };
+    if at >= args.len() { return Err("missing update-ref name"); }
+    let replacement = if !delete && args.len() > 1 { Some(args[1]) } else { None };
+    let previous = if args.len() > 2 { Some(args[2]) } else { None };
+    Ok((args[at], delete, replacement, previous))
+}
+
+fn observed_ref<'a>(name: &str, head: &'a str, stored: Option<&'a str>) -> (current: &'a str)
+    ensures current == if name@ == "HEAD"@ { head }
+        else { match stored { Some(value) => value, None => "" } },
+{
+    if name == "HEAD" { head } else { match stored { Some(value) => value, None => "" } }
+}
+
 /// A rejected compare takes precedence over decoding the replacement object.
 pub fn ref_compare_allows(current: &[u8], expected: Option<&[u8]>) -> (allowed: bool)
     ensures allowed == match expected {
@@ -2914,7 +3043,7 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary ebcccdada71c5b56b9a759292b0eb5ab5b310a2c3e2e89eb4f27652fb103fdab Read staged files and persist the commit with commit_parents and current branch state.
+    // verus-boundary 9c2e876f585a3786b77646513bbc2cd5fc6644a663be458913b03f96f85342c7 Read tracked files and persist commit_parents and branch_write results in the repository.
     fn record_commit(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         if a.iter()
             .any(|v| matches!(*v, "-a" | "-am" | "-qam" | "-aqm" | "-qa"))
@@ -2945,8 +3074,8 @@ mod runtime {
         let snapshot = repo.index.clone();
         let oid = commit(root, repo, snapshot, parents)?;
         repo.head = oid.clone();
-        if !repo.branch.is_empty() {
-            repo.refs.insert(repo.branch.clone(), oid);
+        if let Some(target) = super::branch_write(&repo.branch) {
+            repo.refs.insert(target.to_owned(), oid);
         }
         save(root, repo)?;
 
@@ -3283,23 +3412,13 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary f35fb6b1bad0eeed04488e74103fd0c5478d926c73c3159495a23f9f9f937775 Apply ref_effect only after ref_update_target and ref_compare_allows read the current ref.
+    // verus-boundary 9bfff6cddb512073117bb5b5e2b71bc20906055898d0e75ecc3a8662e3718f72 Read refs for observed_ref and apply ref_effect after ref_operands, ref_update_target and ref_compare_allows.
     fn update_ref(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
-        let args: Vec<_> = a[1..]
-            .iter()
-            .filter(|v| **v != "--no-deref")
-            .copied()
-            .collect();
-        let delete = args.first() == Some(&"-d");
-        let at = usize::from(delete);
-        let selected = *args.get(at).ok_or("missing update-ref name")?;
+        let args = super::filtered_args(&a[1..], super::Skip::NoDeref);
+        let (selected, delete, replacement, expected) = super::ref_operands(&args)?;
         let name = super::ref_update_target(selected, &repo.branch, a.contains(&"--no-deref"));
-        let current = if name == "HEAD" {
-            repo.head.as_str()
-        } else {
-            repo.refs.get(name).map(String::as_str).unwrap_or("")
-        };
-        let expected = args.get(at + if delete { 1 } else { 2 }).copied();
+        let current =
+            super::observed_ref(name, &repo.head, repo.refs.get(name).map(String::as_str));
         let effect = super::ref_effect(
             name,
             &repo.branch,
@@ -3312,7 +3431,7 @@ mod runtime {
                 let _ = fs::remove_file(common(root).join(name));
             }
             Some(update_head) => {
-                let oid = resolve(repo, args.get(at + 1).ok_or("missing update-ref object")?);
+                let oid = resolve(repo, replacement.ok_or("missing update-ref object")?);
                 tree(repo, &oid)?;
                 repo.symbolic.remove(name);
                 repo.refs.insert(name.into(), oid.clone());
@@ -3326,7 +3445,7 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 6ef5b93c99724933a1f2e0a02c8c9c7a405a9bc7df7e4736a2caaa4c3b549b56 Persist the index, branch and checkout effects selected by reset_effect.
+    // verus-boundary 679a3ba65cfcae5cd4ddcdb2e98656d8c2f34ae58261f682b46e168c931f3a5d Apply reset_effect to files and index, then persist the branch_write target.
     fn reset(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let (hard, update_index) = super::reset_effect(a[1]);
         if hard {
@@ -3337,22 +3456,22 @@ mod runtime {
             }
             repo.head = resolve(repo, a[2]);
         }
-        if !repo.branch.is_empty() {
-            repo.refs.insert(repo.branch.clone(), repo.head.clone());
+        if let Some(target) = super::branch_write(&repo.branch) {
+            repo.refs.insert(target.to_owned(), repo.head.clone());
         }
         save(root, repo)?;
 
         Ok(Vec::new())
     }
 
-    // verus-boundary 3aa28aad9b40451aeedb2e65edc12f16b53a98b813ad9f7471ad362e6e60f1a6 Materialize checkout_action and attach_branch results, dropping the native lock before the hook.
+    // verus-boundary 18e644a6cb0645f8e8b21853bae103db6122dfdd930cf1a4159e6cd4a39796d5 Materialize path_revision or switch_target after checkout_action, apply attach_branch and branch_write, then unlock before a switch hook.
     fn checkout_branch(
         root: &Path,
         repo: &mut Repository,
         a: &[&str],
         command_lock: fs::File,
     ) -> Result<Vec<u8>, String> {
-        let args: Vec<_> = a[1..].iter().filter(|v| **v != "-q").copied().collect();
+        let args = super::filtered_args(&a[1..], super::Skip::Quiet);
         use super::CheckoutAction;
         match super::checkout_action(super::at(&args, 0), args.iter().position(|v| *v == "--")) {
             CheckoutAction::Orphan => {
@@ -3361,11 +3480,7 @@ mod runtime {
                 save(root, repo)?;
             }
             CheckoutAction::Paths(at) => {
-                let revision = args
-                    .first()
-                    .filter(|s| **s != "--")
-                    .copied()
-                    .unwrap_or("HEAD");
+                let revision = super::path_revision(&args);
                 let snap = tree(repo, revision)?.clone();
                 for path in &args[at + 1..] {
                     let e = snap.get(*path).ok_or("missing checkout fixture path")?;
@@ -3380,39 +3495,25 @@ mod runtime {
                 save(root, repo)?;
             }
             CheckoutAction::Switch => {
-                let new = args
-                    .iter()
-                    .position(|v| matches!(*v, "-b" | "-B" | "-qb" | "-c"));
-                let (revision, branch) = if let Some(at) = new {
-                    let name = args.get(at + 1).ok_or("missing branch")?;
-                    (
-                        args.get(at + 2).copied().unwrap_or("HEAD"),
-                        format!("refs/heads/{name}"),
-                    )
+                let (revision, new) = super::switch_target(&args)?;
+                let branch = if let Some(name) = new {
+                    format!("refs/heads/{name}")
                 } else {
-                    let revision = args
-                        .iter()
-                        .find(|v| !v.starts_with('-'))
-                        .copied()
-                        .unwrap_or("HEAD");
                     let branch = format!("refs/heads/{revision}");
-                    (
-                        revision,
-                        if super::attach_branch(
-                            args.contains(&"--detach"),
-                            repo.refs.contains_key(&branch),
-                        ) {
-                            branch
-                        } else {
-                            String::new()
-                        },
-                    )
+                    if super::attach_branch(
+                        args.contains(&"--detach"),
+                        repo.refs.contains_key(&branch),
+                    ) {
+                        branch
+                    } else {
+                        String::new()
+                    }
                 };
                 let oid = resolve(repo, revision);
                 checkout(root, repo, &oid)?;
                 repo.branch = branch;
-                if !repo.branch.is_empty() {
-                    repo.refs.insert(repo.branch.clone(), oid);
+                if let Some(target) = super::branch_write(&repo.branch) {
+                    repo.refs.insert(target.to_owned(), oid);
                 }
                 save(root, repo)?;
                 drop(command_lock);
@@ -3572,14 +3673,10 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 5e354d51f16fe525d4615665f591b383e6b04820ea115fc4958d03dd3d1781cb Persist branch_action changes to refs and the current HEAD or print the branch.
+    // verus-boundary 6979305bf76ea634c08e1d477124836d012e577b94b535b825864cb0a070910b Persist branch_action and rename_pair, moving the current branch only when renamed_head selects it.
     fn branch(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         use super::BranchAction;
-        let args: Vec<_> = a[1..]
-            .iter()
-            .filter(|v| !v.starts_with('-'))
-            .copied()
-            .collect();
+        let args = super::filtered_args(&a[1..], super::Skip::Options);
         match super::branch_action(
             a.len(),
             super::at(a, 1),
@@ -3599,20 +3696,14 @@ mod runtime {
                 }
             }
             BranchAction::Rename => {
-                let (old, new) = match args.as_slice() {
-                    [new] => (
-                        repo.branch.trim_start_matches("refs/heads/").to_owned(),
-                        *new,
-                    ),
-                    [old, new] => ((*old).into(), *new),
-                    _ => return Err("unsupported branch rename".into()),
-                };
+                let (old, new) =
+                    super::rename_pair(&args, repo.branch.trim_start_matches("refs/heads/"))?;
                 let old = format!("refs/heads/{old}");
                 let new = format!("refs/heads/{new}");
                 let oid = repo.refs.remove(&old).ok_or("missing branch")?;
                 let _ = fs::remove_file(common(root).join(&old));
                 repo.refs.insert(new.clone(), oid);
-                if repo.branch == old {
+                if super::renamed_head(&repo.branch, &old) {
                     repo.branch = new;
                 }
             }
@@ -3963,7 +4054,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 19ee842f684847e708d8bf0af4741a31775c997935b210434edabe40bffd6ead Materialize the merge_fast_forward outcome or persist a two-parent snapshot.
+    // verus-boundary 0b588d3b5fa62974457cdfee11a1e7b2ec4cd1dbd8ca5bed018b0d5cea7a182f Materialize merge_fast_forward or persist a two-parent snapshot and apply branch_write.
     fn merge(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let head = resolve(repo, a.last().ok_or("missing merge head")?);
         let ancestry = a
@@ -3978,8 +4069,8 @@ mod runtime {
             commit(root, repo, snapshot, parents)?
         };
         checkout(root, repo, &oid)?;
-        if !repo.branch.is_empty() {
-            repo.refs.insert(repo.branch.clone(), oid);
+        if let Some(target) = super::branch_write(&repo.branch) {
+            repo.refs.insert(target.to_owned(), oid);
         }
         save(root, repo)?;
 

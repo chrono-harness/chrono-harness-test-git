@@ -714,6 +714,107 @@ fn index_listing_filters_before_directory_collapse_and_prioritizes_stage() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn branch_edits_compare_before_writing_and_keep_detached_history_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init", "--initial-branch=work"]).unwrap();
+    run(&["commit", "-m", "base"]).unwrap();
+    let base = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    let a = base.trim_end();
+    assert_eq!(
+        run(&["update-ref", "-d"]),
+        Err("missing update-ref name".into())
+    );
+    assert_eq!(
+        run(&["update-ref", "HEAD"]),
+        Err("missing update-ref object".into())
+    );
+    assert_eq!(
+        run(&["update-ref", "HEAD", "missing", "stale"]),
+        Err("fixture update-ref compare failed".into())
+    );
+    run(&["update-ref", "refs/heads/temp", a, &"0".repeat(a.len())]).unwrap();
+    run(&["branch", "-M", "temp", "other"]).unwrap();
+    assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"work\n");
+    assert_eq!(
+        run(&["branch", "-m", "x", "y", "z"]),
+        Err("unsupported branch rename".into())
+    );
+    run(&["branch", "-m", "next"]).unwrap();
+    assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"next\n");
+    run(&["update-ref", "--no-deref", "-d", "refs/heads/other", a]).unwrap();
+    assert!(run(&["show-ref", "--hash", "refs/heads/other"]).is_err());
+    run(&["commit", "-m", "second"]).unwrap();
+    let tip = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    assert_ne!(tip, base);
+    run(&["update-ref", "HEAD", a, tip.trim_end()]).unwrap();
+    assert_eq!(
+        run(&["show-ref", "--hash", "refs/heads/next"]).unwrap(),
+        base.as_bytes()
+    );
+    run(&["checkout", "-q", "--detach", "next"]).unwrap();
+    run(&["commit", "-m", "detached"]).unwrap();
+    assert_ne!(run(&["rev-parse", "HEAD"]).unwrap(), base.as_bytes());
+    run(&["reset", "--soft", tip.trim_end()]).unwrap();
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), tip.as_bytes());
+    assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"\n");
+    assert_eq!(
+        run(&["show-ref", "--hash", "refs/heads/next"]).unwrap(),
+        base.as_bytes()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn checkout_paths_and_branch_creation_use_different_revision_defaults() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init", "--initial-branch=work"]).unwrap();
+    let path = root.path().join("item");
+    std::fs::write(&path, b"old").unwrap();
+    run(&["add", "item"]).unwrap();
+    run(&["commit", "-m", "old"]).unwrap();
+    let old = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    std::fs::write(&path, b"new").unwrap();
+    run(&["commit", "-am", "new"]).unwrap();
+    let new = run(&["rev-parse", "HEAD"]).unwrap();
+    run(&["checkout", "-q", old.trim_end(), "--", "item"]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), new);
+    run(&["checkout", "--", "item"]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_eq!(
+        run(&["checkout", "--", "missing"]),
+        Err("missing checkout fixture path".into())
+    );
+    assert_eq!(run(&["switch", "-c"]), Err("missing branch".into()));
+    run(&["switch", "-c", "side"]).unwrap();
+    assert_eq!(
+        run(&["show-ref", "--hash", "refs/heads/side"]).unwrap(),
+        new
+    );
+    run(&["checkout", "-qb", "older", old.trim_end()]).unwrap();
+    assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"older\n");
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    run(&["switch", "work"]).unwrap();
+    run(&["reset", "--mixed", old.trim_end()]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_eq!(
+        run(&["show-ref", "--hash", "refs/heads/work"]).unwrap(),
+        old.as_bytes()
+    );
+    run(&["reset", "--hard", "HEAD"]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
