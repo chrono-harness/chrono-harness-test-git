@@ -676,7 +676,7 @@ pub fn remote_action(n: usize, op: &str, x: &str, y: &str) -> (result: RemoteAct
     else { RemoteAction::Invalid }
 }
 
-pub enum Skip { Quiet, NoDeref, Options }
+pub enum Skip { Quiet, NoDeref, Options, Separator, Symbolic }
 
 pub open spec fn operands<'a>(a: Seq<&'a str>, i: int, skip: Skip, kept: Seq<&'a str>)
     -> Seq<&'a str>
@@ -688,9 +688,24 @@ pub open spec fn operands<'a>(a: Seq<&'a str>, i: int, skip: Skip, kept: Seq<&'a
             Skip::Quiet => a[i]@ == "-q"@,
             Skip::NoDeref => a[i]@ == "--no-deref"@,
             Skip::Options => is_option(a[i]),
+            Skip::Separator => a[i]@ == "--"@,
+            Skip::Symbolic => a[i]@ == "--quiet"@ || a[i]@ == "--short"@,
         };
         operands(a, i + 1, skip, if omit { kept } else { kept.push(a[i]) })
     }
+}
+
+fn option_arg(arg: &str) -> (option: bool)
+    ensures option == is_option(arg),
+{
+    arg.as_bytes().len() > 0 && arg.as_bytes()[0] == b'-'
+}
+
+fn search_parent<F: FnOnce() -> bool>(git: bool, fixture: F) -> (search: bool)
+    requires !git ==> fixture.requires(()),
+    ensures if git { !search } else { fixture.ensures((), !search) },
+{
+    !git && !fixture()
 }
 
 fn filtered_args<'a>(args: &[&'a str], skip: Skip) -> (out: Vec<&'a str>)
@@ -707,7 +722,9 @@ fn filtered_args<'a>(args: &[&'a str], skip: Skip) -> (out: Vec<&'a str>)
         let omit = match skip {
             Skip::Quiet => arg == "-q",
             Skip::NoDeref => arg == "--no-deref",
-            Skip::Options => arg.as_bytes().len() > 0 && arg.as_bytes()[0] == b'-',
+            Skip::Options => option_arg(arg),
+            Skip::Separator => arg == "--",
+            Skip::Symbolic => arg == "--quiet" || arg == "--short",
         };
         if !omit { out.push(arg); }
         i += 1;
@@ -3195,7 +3212,7 @@ mod runtime {
         PathBuf::from(source.trim_start_matches("file://"))
     }
 
-    // verus-boundary 7cd3c58b6ddaddb62229905203eab7dc136abf3e762342d7d0f7e26113ff9bcc Apply parse_globals and parse_worktree, acquire the native lock and use operation, config_pair and restore_paths to dispatch effects.
+    // verus-boundary 5514bff9d433443dfdf0d47d7fad429028be9899ea07c26a316e942530433e6e Supply repository markers to search_parent, apply parse_globals and parse_worktree, acquire the native lock and dispatch operation, config_pair and restore_paths effects.
     pub fn run(mut root: PathBuf, raw: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
         use super::{CommitError, EntryPoint, RootChange};
         let args: Vec<_> = raw.iter().map(String::as_str).collect();
@@ -3244,7 +3261,9 @@ mod runtime {
             }
         }
         // Current consumers sometimes invoke legacy acquisition from a subdirectory.
-        while !root.join(".git").exists() && !root.join("fixture.json").exists() {
+        while super::search_parent(root.join(".git").exists(), || {
+            root.join("fixture.json").exists()
+        }) {
             if !root.pop() {
                 return Err("outside fixture repository".into());
             }
@@ -3870,9 +3889,9 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 15a6bdcd40d313eb37a2ec90d361f52371cd22d2c37bb3f9e4526473b2ea4fe3 Apply index_action and persist the gitlink fields validated by cache_record after native comma splitting.
+    // verus-boundary 35d7af4fd652fe7822f6550e2987f21905d8f1784facc47fbbd743bd69807c42 Apply filtered_args to index separators, then persist index_action and cache_record results.
     fn update_index(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
-        let args: Vec<_> = a[1..].iter().filter(|v| **v != "--").copied().collect();
+        let args = super::filtered_args(&a[1..], super::Skip::Separator);
         use super::IndexAction;
         let arg = super::at(&args, 1);
         match super::index_action(args.len(), super::at(&args, 0), arg) {
@@ -4114,15 +4133,11 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 496f9a3e8198cb44330dd41ca71c92d07df8bb37dab590b7ae6a4034c15ec3e5 Read or store symbolic_action results as native ref files and repository records.
+    // verus-boundary 87e3784a301d241aa0e1e2835d37d5f2088d650dff4d215a4c3e8bb93128c616 Supply native reference files and records to filtered_args and symbolic_action.
     fn symbolic_ref(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
-        let args: Vec<_> = a[1..]
-            .iter()
-            .filter(|v| **v != "--quiet" && **v != "--short")
-            .copied()
-            .collect();
+        let args = super::filtered_args(&a[1..], super::Skip::Symbolic);
         use super::SymbolicRef;
         let reference = super::at(&args, 0);
         match super::symbolic_action(args.len(), reference, !repo.branch.is_empty()) {
@@ -4291,11 +4306,11 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 07c5aec516e36b89129c5381ca9a35d71906d76b02fa8485fe1c95fac7b153df Load the remote fixture, pass selector bytes to remote_ref and render emit_symref and object records before require_ref.
+    // verus-boundary fb9ec572995273ee77aec6807323a7c0b255d3ec8bfcd729b3c258297751b62c Load the fixture after option_arg filtering and render remote_ref, emit_symref and require_ref results.
     fn ls_remote(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
-        let mut args = a[1..].iter().filter(|v| !v.starts_with('-')).copied();
+        let mut args = a[1..].iter().filter(|v| !super::option_arg(v)).copied();
         let other = load(&remote(repo, args.next().ok_or("missing remote")?))?;
         let patterns: Vec<_> = args.map(str::as_bytes).collect();
         let symref = a.contains(&"--symref");
@@ -4624,7 +4639,7 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary cda62455157f2023dcf882b36de51fdcfa6a9e07c1dc418ed899ccef852cef9f Read tree objects and path selectors for deletion_query, deleted_path and diff_target, then render diff_row outputs or serialize patch bytes.
+    // verus-boundary 2a7c9bccd9f1278f986c7b99c7d4ec0b1a4abfeb3e05646b731414688bf3062d Read trees through tree_source and selectors through filtered_args, then render deletion_query, deleted_path, diff_target and diff_row results.
     fn diff(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         use super::{DiffRow, DiffTarget};
         let mut out = Vec::new();
@@ -4649,21 +4664,18 @@ mod runtime {
             return Ok(out);
         }
         let stop = a.iter().position(|v| *v == "--").unwrap_or(a.len());
-        let revisions: Vec<_> = a[1..stop]
-            .iter()
-            .filter(|v| !v.starts_with('-'))
-            .copied()
-            .collect();
+        let revisions = super::filtered_args(&a[1..stop], super::Skip::Options);
         let cached = a.contains(&"--cached");
         let target = super::diff_target(revisions.len(), cached);
         if matches!(target, DiffTarget::Working) {
             out = changed_paths(root, repo, tree(repo, "HEAD")?, cached)?.into_bytes();
         } else {
             let get = |name: &str| {
-                repo.trees
-                    .get(name)
-                    .or_else(|| repo.commits.get(&resolve(repo, name)))
-                    .ok_or_else(|| format!("missing fixture tree {name}"))
+                super::tree_source(repo.trees.get(name), || {
+                    repo.commits
+                        .get(&resolve(repo, name))
+                        .ok_or_else(|| format!("missing fixture tree {name}"))
+                })
             };
             let before = get(revisions[0])?;
             let after = match target {
