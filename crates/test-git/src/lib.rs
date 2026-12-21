@@ -648,6 +648,22 @@ pub fn symbolic_action(n: usize, name: &str, attached: bool) -> (result: Symboli
 
 pub enum RemoteAction { Set, Read, PushUrls, Invalid }
 
+fn remote_source<'a>(name: &'a str, configured: Option<&'a str>) -> (url: &'a str)
+    ensures url == match configured { Some(u) => u, None => name },
+{
+    match configured { Some(u) => u, None => name }
+}
+
+fn remote_urls<'a>(primary: Option<&'a str>, push: Option<&'a str>)
+    -> (out: Result<(&'a str, Option<&'a str>), &'static str>)
+    ensures match primary {
+        None => out == Err("missing remote"),
+        Some(url) => out == Ok((url, push)),
+    },
+{
+    match primary { None => Err("missing remote"), Some(u) => Ok((u, push)) }
+}
+
 pub fn remote_action(n: usize, op: &str, x: &str, y: &str) -> (result: RemoteAction)
     ensures result == if n == 4 && (op@ == "add"@ || op@ == "set-url"@) { RemoteAction::Set }
         else if n == 3 && op@ == "get-url"@ { RemoteAction::Read }
@@ -1620,6 +1636,16 @@ pub fn worktree_action(name: &str) -> (action: WorktreeAction)
     else if name == "repair" { Repair }
     else if name == "move" { Move }
     else { Unknown }
+}
+
+fn linked_target<'a>(args: &[&'a str]) -> (out: Result<(&'a str, &'a str), &'static str>)
+    ensures out == if args.len() == 0 { Err("missing worktree path") }
+        else if args.len() == 1 { Ok((args@[0], "HEAD")) }
+        else { Ok((args@[0], args@[1])) },
+{
+    if args.is_empty() { return Err("missing worktree path"); }
+    let revision = if args.len() == 1 { "HEAD" } else { args[1] };
+    Ok((args[0], revision))
 }
 
 pub fn linked_branch<'a>(new: Option<&'a str>, detached: bool, revision: &'a str)
@@ -3144,15 +3170,10 @@ mod runtime {
         repo.parents.extend(other.parents.clone());
         Ok(other)
     }
-    // verus-boundary 4738edf27273ab906325682350bca887c30ddb2174f1724f80530616f8556b9a Convert a fixture URL or configured remote into a platform path.
+    // verus-boundary 9494018f12f41d93f55cd760cf4a59b59c11fead5e66753cb5453fbe9aaa2663 Pass repository lookup to remote_source and convert the selected file URL to an OS path.
     fn remote(repo: &Repository, name: &str) -> PathBuf {
-        PathBuf::from(
-            repo.remotes
-                .get(name)
-                .map(String::as_str)
-                .unwrap_or(name)
-                .trim_start_matches("file://"),
-        )
+        let source = super::remote_source(name, repo.remotes.get(name).map(String::as_str));
+        PathBuf::from(source.trim_start_matches("file://"))
     }
 
     // verus-boundary 7cd3c58b6ddaddb62229905203eab7dc136abf3e762342d7d0f7e26113ff9bcc Apply parse_globals and parse_worktree, acquire the native lock and use operation, config_pair and restore_paths to dispatch effects.
@@ -4218,7 +4239,7 @@ mod runtime {
         )?)
     }
 
-    // verus-boundary 1ba9d436e987ce5b384ee74a79bb728633be87ba364cfd0bfd0996b017ab50fd Read and persist configured URLs selected by remote_action.
+    // verus-boundary ebc1ce8e56d4c57b6ca454e884ded615e11e7a92739c8a504f5a58e7b87693f8 Supply URL and configuration records for remote_action and remote_urls, format the selected targets and persist changes.
     fn remote_command(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         use super::RemoteAction;
@@ -4235,8 +4256,11 @@ mod runtime {
             RemoteAction::PushUrls => {
                 let name = &a[4];
                 let key = format!("remote.{name}.pushurl");
-                let primary = repo.remotes.get(*name).ok_or("missing remote")?;
-                out = if let Some(extra) = repo.config.get(&key) {
+                let (primary, push) = super::remote_urls(
+                    repo.remotes.get(*name).map(String::as_str),
+                    repo.config.get(&key).map(String::as_str),
+                )?;
+                out = if let Some(extra) = push {
                     format!("{primary}\n{extra}\n")
                 } else {
                     format!("{primary}\n")
@@ -4837,7 +4861,7 @@ mod runtime {
         }
         Ok(Vec::new())
     }
-    // verus-boundary 1d12f1212ec8ed5c31af773165c672025281e6e4aa6afa9395ff2ae7605729a6 Read native checkout inventory for checkout_note and persist verified creation, lock, move_paths, removal and retain_checkout decisions.
+    // verus-boundary 12b1391e0e611fb5fb8927babbddcc347b46d57383e1757557f3bab7cdbf3a08 Supply filesystem and inventory observations for linked_target, linked_branch, ref_output, branch_write, checkout_note, locking, move_paths, removal and retain_checkout.
     fn worktree(
         root: &Path,
         repo: &mut Repository,
@@ -4870,9 +4894,12 @@ mod runtime {
                         continue;
                     };
                     let branch = head.trim().strip_prefix("ref: ");
-                    let oid = branch
-                        .map(|name| resolve(repo, name))
-                        .unwrap_or_else(|| head.trim().into());
+                    let oid = super::ref_output(
+                        branch,
+                        head.trim(),
+                        |name| resolve(repo, name),
+                        str::to_owned,
+                    );
                     let mut fields = vec![
                         format!("worktree {}", path.display()),
                         format!("HEAD {oid}"),
@@ -4900,8 +4927,8 @@ mod runtime {
                 }
             }
             WorktreeAction::Add => {
-                let path = PathBuf::from(operands.first().ok_or("missing worktree path")?);
-                let revision = operands.get(1).copied().unwrap_or("HEAD");
+                let (destination, revision) = super::linked_target(&operands)?;
+                let path = PathBuf::from(destination);
                 let oid = resolve(repo, revision);
                 tree(repo, &oid)?;
                 fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -4927,8 +4954,8 @@ mod runtime {
                 linked.branch = super::linked_branch(new, a.contains(&"--detach"), revision)
                     .map(|name| format!("refs/heads/{name}"))
                     .unwrap_or_default();
-                if !linked.branch.is_empty() {
-                    linked.refs.insert(linked.branch.clone(), oid.clone());
+                if let Some(branch) = super::branch_write(&linked.branch) {
+                    linked.refs.insert(branch.to_owned(), oid.clone());
                 }
                 linked.head = oid.clone();
                 let lock = a.contains(&"--lock");
