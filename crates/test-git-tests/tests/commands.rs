@@ -282,6 +282,37 @@ fn history_queries_keep_only_independent_tips_and_honor_limit_precedence() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn nested_repository_commands_respect_each_option_filter() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("a/b");
+    std::fs::create_dir_all(&nested).unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(nested.clone(), &argv, &[])
+    };
+    git::run(
+        root.path().into(),
+        &["init".into(), "--initial-branch=topic".into()],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap(),
+        b"topic\n"
+    );
+    assert_eq!(
+        run(&["symbolic-ref", "HEAD"]).unwrap(),
+        b"refs/heads/topic\n"
+    );
+    std::fs::write(root.path().join("entry"), b"tracked").unwrap();
+    run(&["add", "entry"]).unwrap();
+    assert_eq!(run(&["ls-files"]).unwrap(), b"entry\n");
+    run(&["update-index", "--force-remove", "--", "entry"]).unwrap();
+    assert!(run(&["ls-files"]).unwrap().is_empty());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn reference_queries_distinguish_exact_prefix_and_component_suffix() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
