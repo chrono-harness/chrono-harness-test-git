@@ -1030,6 +1030,25 @@ pub fn stage_scope(stdin: bool, dot: bool, update_all: bool) -> (scope: (bool, b
     (all, all || update_all)
 }
 
+fn merge_inputs<'a,T,E,F>(base: &'a str, ours: &'a str, theirs: &'a str, get: F)
+    -> (out: Result<(T,T,T),E>)
+    where F: Fn(&'a str) -> Result<T,E>,
+    requires get.requires((base,)), get.requires((ours,)), get.requires((theirs,)),
+    ensures match out {
+        Ok((b,o,t)) => get.ensures((base,),Ok(b)) && get.ensures((ours,),Ok(o))
+            && get.ensures((theirs,),Ok(t)),
+        Err(e) => get.ensures((base,),Err(e)) ||
+            ((exists|b:T| #[trigger] get.ensures((base,),Ok(b))) &&
+                (get.ensures((ours,),Err(e)) ||
+                    ((exists|o:T| #[trigger] get.ensures((ours,),Ok(o))) && get.ensures((theirs,),Err(e))))),
+    },
+{
+    let b = get(base)?;
+    let o = get(ours)?;
+    let t = get(theirs)?;
+    Ok((b,o,t))
+}
+
 pub fn read_tree_mode(n: usize, op: &str) -> (merge: Option<bool>)
     ensures merge == if n == 2 { Some(false) }
         else if n == 5 && op@ == "-m"@ { Some(true) } else { None },
@@ -4560,14 +4579,15 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 6025931db4d6126c71e11a5e49864feb3dd8de959a2c9765ab7209687bdfb143 Load snapshots for read_tree_mode and persist merge_entry results and conflicts.
+    // verus-boundary 0ee27c5afa871d86818e9966d4e2a4ee65b1cc38b9dc1085bcd4598ec5b56ead Supply tree and commit records to tree_source and merge_inputs, observe entry equality for merge_entry, then persist the index and conflict set.
     fn read_tree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let get = |name: &str| {
-            repo.trees
-                .get(name)
-                .or_else(|| repo.commits.get(&resolve(repo, name)))
-                .cloned()
-                .ok_or_else(|| format!("missing fixture tree {name}"))
+            super::tree_source(repo.trees.get(name), || {
+                repo.commits
+                    .get(&resolve(repo, name))
+                    .ok_or_else(|| format!("missing fixture tree {name}"))
+            })
+            .cloned()
         };
         match super::read_tree_mode(a.len(), super::at(a, 1)) {
             Some(false) => {
@@ -4575,10 +4595,7 @@ mod runtime {
                 repo.unmerged.clear();
             }
             Some(true) => {
-                let (base, ours, theirs) = (a[2], a[3], a[4]);
-                let base = get(base)?;
-                let ours = get(ours)?;
-                let theirs = get(theirs)?;
+                let (base, ours, theirs) = super::merge_inputs(a[2], a[3], a[4], get)?;
                 let paths: std::collections::BTreeSet<_> = base
                     .keys()
                     .chain(ours.keys())

@@ -366,6 +366,56 @@ fn reference_queries_distinguish_exact_prefix_and_component_suffix() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn read_tree_prefers_direct_snapshots_and_keeps_conflicts_until_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    let snapshot = |text: &str| {
+        std::fs::write(root.path().join("file"), text).unwrap();
+        run(&["add", "file"]).unwrap();
+        String::from_utf8(run(&["write-tree"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    run(&["init"]).unwrap();
+    let base = snapshot("common");
+    run(&["commit", "-m", "base"]).unwrap();
+    let ours = snapshot("left");
+    let theirs = snapshot("right");
+    run(&["branch", &ours]).unwrap();
+    run(&["read-tree", &ours]).unwrap();
+    assert_eq!(
+        run(&["write-tree"]).unwrap(),
+        format!("{ours}\n").as_bytes()
+    );
+    run(&["read-tree", "-m", "HEAD", &ours, &theirs]).unwrap();
+    let conflicted = Err("fixture index has unmerged entries".to_string());
+    assert_eq!(run(&["write-tree"]), conflicted);
+    let disk = || std::fs::read(root.path().join(".git/index")).unwrap();
+    let before = disk();
+    assert_eq!(
+        run(&["read-tree", "-m", &base, "missing", "also-missing"]),
+        Err("missing fixture tree missing".into())
+    );
+    assert_eq!(disk(), before);
+    assert_eq!(run(&["write-tree"]), conflicted);
+    run(&["read-tree", "-m", &base, "HEAD", &theirs]).unwrap();
+    assert_eq!(
+        run(&["write-tree"]).unwrap(),
+        format!("{theirs}\n").as_bytes()
+    );
+    run(&["read-tree", "HEAD"]).unwrap();
+    assert_eq!(
+        run(&["write-tree"]).unwrap(),
+        format!("{base}\n").as_bytes()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn diff_selects_paths_and_rejects_writing_unresolved_patch_conflicts() {
     let root = tempfile::tempdir().unwrap();
     let call = |args: &[&str], input: &[u8]| {
