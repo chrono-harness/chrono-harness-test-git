@@ -285,6 +285,55 @@ pub fn clone_paths<'a>(args: &[&'a str], bare: bool, skip: bool)
     if args.len() == 2 { Some((args[0], args[1], !(bare || skip))) } else { None }
 }
 
+fn initial_path<'a>(args: &[&'a str]) -> (path: Option<&'a str>)
+    ensures path == if args.len() > 1 && !is_option(args@[1]) { Some(args@[1]) } else { None },
+{
+    if args.len() <= 1 { return None; }
+    let bytes = args[1].as_bytes();
+    if bytes.len() == 0 || bytes[0] != b'-' { Some(args[1]) } else { None }
+}
+
+pub open spec fn branch_operand<'a>(a: Seq<&'a str>, i: int) -> Option<&'a str>
+    decreases a.len() - i,
+{
+    if i < 0 || i + 1 >= a.len() { None }
+    else if a[i]@ == "-b"@ || a[i]@ == "--initial-branch"@ { Some(a[i+1]) }
+    else { branch_operand(a, i+1) }
+}
+
+fn initial_branch<'a>(a: &[&'a str]) -> (selected: Option<&'a str>)
+    ensures selected == branch_operand(a@, 0),
+{
+    let mut i = 0usize;
+    while i < a.len() && i + 1 < a.len()
+        invariant i <= a.len(), branch_operand(a@, 0) == branch_operand(a@, i as int),
+        decreases a.len() - i,
+    {
+        if a[i] == "-b" || a[i] == "--initial-branch" { return Some(a[i+1]); }
+        i += 1;
+    }
+    None
+}
+
+fn repository_dir<T,B,N>(bare: bool, direct: B, nested: N) -> (out: T)
+    where B: FnOnce() -> T, N: FnOnce() -> T,
+    requires bare ==> direct.requires(()), !bare ==> nested.requires(()),
+    ensures if bare { direct.ensures((), out) } else { nested.ensures((), out) },
+{
+    if bare { direct() } else { nested() }
+}
+
+fn clone_member(retained: &BTreeSet<String>, oid: &String) -> (keep: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_set_inv(retained),
+    ensures keep == retained.deep_view().contains(oid@),
+{
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+    }
+    retained.contains(oid)
+}
+
 pub fn initial_settings<'a>(inline: Option<&'a str>, separate: Option<&'a str>, sha256: bool)
     -> (settings: (&'a str, usize))
     ensures settings.0 == match inline { Some(b) => b, None => match separate { Some(b) => b, None => "dev" } },
@@ -3068,17 +3117,13 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary fce5f79dd42421c82ececb2c7ff08288d1925ae3013604136acd879c70c40991 Create repository directories and configuration with initial_settings and the canonical host path.
+    // verus-boundary 43a7dd8b2cd3d37852bc5ca7341ad17862b66ef362df3f82ad32685e8f47c06f Create repository_dir results and config from initial_path, initial_branch and initial_settings.
     fn init(mut root: PathBuf, a: &[&str]) -> Result<Vec<u8>, String> {
-        if let Some(path) = a.get(1).filter(|p| !p.starts_with('-')) {
+        if let Some(path) = super::initial_path(a) {
             root = root.join(path);
         }
         let bare = a.contains(&"--bare");
-        let dir = if bare {
-            root.clone()
-        } else {
-            root.join(".git")
-        };
+        let dir = super::repository_dir(bare, || root.clone(), || root.join(".git"));
         fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("hooks")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("info")).map_err(|e| e.to_string())?;
@@ -3087,9 +3132,7 @@ mod runtime {
         let (branch, width) = super::initial_settings(
             a.iter()
                 .find_map(|arg| arg.strip_prefix("--initial-branch=")),
-            a.iter()
-                .position(|p| matches!(*p, "-b" | "--initial-branch"))
-                .and_then(|i| a.get(i + 1).copied()),
+            super::initial_branch(a),
             a.contains(&"--object-format=sha256"),
         );
         let repo = Repository {
@@ -3107,7 +3150,7 @@ mod runtime {
         Ok(vec![])
     }
 
-    // verus-boundary 71e69ecaf11b1d5bbd2b526b3a308da639c64047b50570ae9ecda234cb00f60a Populate the destination from parse_clone, clone_paths, valid_depth and walk_history results.
+    // verus-boundary d88d6511916e7e322a6068fd2f19a5e77d1bb92e3b47f7f4c1ebb5d7dd5af75b Copy and materialize clone_paths and repository_dir selections, then filter object and reference tables with clone_member after walk_history.
     fn clone_repository(root: &Path, a: &[&str]) -> Result<Vec<u8>, String> {
         use super::{CloneDepth, CloneError};
         let (operands, branch, depth) = super::parse_clone(&a[1..]).map_err(|e| match e {
@@ -3128,11 +3171,7 @@ mod runtime {
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         copy_directory(
             &common(&source),
-            &if bare {
-                target.clone()
-            } else {
-                target.join(".git")
-            },
+            &super::repository_dir(bare, || target.clone(), || target.join(".git")),
         )
         .map_err(|e| e.to_string())?;
         let mut repo = load(&target)?;
@@ -3170,13 +3209,20 @@ mod runtime {
                 super::walk_history(&repo.parents, &repo.head, Some(depth), None);
             // Boundary commit bytes retain their physical parent headers,
             // but unavailable ancestors must not pass cat-file before fetch.
-            for oid in repo.commits.keys().filter(|oid| !retained.contains(*oid)) {
+            for oid in repo
+                .commits
+                .keys()
+                .filter(|oid| !super::clone_member(&retained, oid))
+            {
                 fs::remove_file(common(&target).join("objects").join(oid))
                     .map_err(|e| e.to_string())?;
             }
-            repo.commits.retain(|oid, _| retained.contains(oid));
-            repo.parents.retain(|oid, _| retained.contains(oid));
-            repo.refs.retain(|_, oid| retained.contains(oid));
+            repo.commits
+                .retain(|oid, _| super::clone_member(&retained, oid));
+            repo.parents
+                .retain(|oid, _| super::clone_member(&retained, oid));
+            repo.refs
+                .retain(|_, oid| super::clone_member(&retained, oid));
             if !boundary.is_empty() {
                 fs::write(
                     common(&target).join("shallow"),
