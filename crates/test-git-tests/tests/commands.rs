@@ -970,6 +970,64 @@ fn batch_queries_ignore_empty_records_and_preserve_binary_content() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn transfer_targets_keep_ref_updates_conditional_on_lease_and_ancestry() {
+    let local = tempfile::tempdir().unwrap();
+    let origin = tempfile::tempdir().unwrap();
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(dir.into(), &argv, &[])
+    };
+    let remote = |args: &[&str]| run(origin.path(), args);
+    let here = |args: &[&str]| run(local.path(), args);
+    remote(&["init", "--initial-branch=dev"]).unwrap();
+    remote(&["commit", "-m", "first"]).unwrap();
+    let base = String::from_utf8(remote(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    here(&["init"]).unwrap();
+    here(&["remote", "add", "origin", origin.path().to_str().unwrap()]).unwrap();
+    assert_eq!(here(&["fetch"]), Err("missing remote".into()));
+    here(&["fetch", "origin"]).unwrap();
+    assert_eq!(
+        here(&["rev-parse", "refs/remotes/origin/dev"]).unwrap(),
+        base.as_bytes()
+    );
+    remote(&["commit", "-m", "next"]).unwrap();
+    let next = String::from_utf8(remote(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    here(&["fetch", "origin", "+dev:refs/heads/copy"]).unwrap();
+    assert_eq!(here(&["rev-parse", "copy"]).unwrap(), next.as_bytes());
+    assert_eq!(
+        here(&["rev-parse", "refs/remotes/origin/dev"]).unwrap(),
+        base.as_bytes()
+    );
+    let spec = format!("{}:dev", base.trim_end());
+    assert_eq!(
+        here(&["push", "origin", &spec]),
+        Err("fixture remote non-fast-forward rejected".into())
+    );
+    assert_eq!(
+        here(&["push", "--force-with-lease=missing", "origin", &spec]),
+        Err("missing fixture lease".into())
+    );
+    assert_eq!(
+        here(&[
+            "push",
+            "--force-with-lease=refs/heads/dev:stale",
+            "origin",
+            &spec
+        ]),
+        Err("fixture remote lease rejected".into())
+    );
+    assert_eq!(remote(&["rev-parse", "HEAD"]).unwrap(), next.as_bytes());
+    let lease = format!("--force-with-lease=refs/heads/dev:{}", next.trim_end());
+    here(&["push", &lease, "origin", &spec]).unwrap();
+    assert_eq!(remote(&["rev-parse", "HEAD"]).unwrap(), base.as_bytes());
+    here(&["push", "origin", "copy:refs/heads/saved"]).unwrap();
+    assert_eq!(remote(&["rev-parse", "saved"]).unwrap(), next.as_bytes());
+    here(&["push", "origin", ":saved"]).unwrap();
+    assert!(remote(&["show-ref", "--hash", "refs/heads/saved"]).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
