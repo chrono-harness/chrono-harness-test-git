@@ -815,6 +815,87 @@ fn checkout_paths_and_branch_creation_use_different_revision_defaults() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn staging_and_diff_keep_payload_and_attribute_matching_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str], input: &[u8]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.into(), &argv, input).unwrap()
+    };
+    run(&["init"], &[]);
+    let attrs = root.join(".gitattributes");
+    std::fs::write(root.join("payload"), b"raw\r\n").unwrap();
+    std::fs::write(root.join("sibling"), b"other\r\n").unwrap();
+    std::fs::write(
+        &attrs,
+        "notpayload filter=hide\npayload text\nsibling text\n",
+    )
+    .unwrap();
+    run(&["add", "--pathspec-from-file=-"], b"\0payload\0sibling\0");
+    run(&["commit", "-m", "fixture"], &[]);
+    let changed = ["diff", "--name-only", "HEAD", "--"];
+    assert_eq!(run(&changed, &[]), b"payload\nsibling\n");
+    std::fs::write(&attrs, "payload\tfilter=hide\nsibling   text\n").unwrap();
+    assert_eq!(run(&changed, &[]), b"sibling\n");
+    run(&["checkout", "--", "payload", "sibling"], &[]);
+    assert_eq!(std::fs::read(root.join("payload")).unwrap(), b"canonical\n");
+    assert_eq!(std::fs::read(root.join("sibling")).unwrap(), b"other\r\n");
+    std::fs::write(&attrs, "payload text\n").unwrap();
+    std::fs::write(root.join("payload"), b"a\r\nb\r").unwrap();
+    run(&["add", "payload"], &[]);
+    run(&["commit", "-m", "normalized"], &[]);
+    run(&["checkout", "--", "payload"], &[]);
+    assert_eq!(std::fs::read(root.join("payload")).unwrap(), b"a\nb\r");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn automatic_staging_and_commit_tree_preserve_tracked_paths_and_parent_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.into(), &argv, &[]).unwrap()
+    };
+    let text = |args: &[&str]| String::from_utf8(run(args)).unwrap().trim_end().to_owned();
+    run(&["init"]);
+    std::fs::write(root.join("stay"), b"old").unwrap();
+    std::fs::write(root.join("gone"), b"old").unwrap();
+    run(&["add", "--all"]);
+    run(&["commit", "-m", "first"]);
+    let first = text(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("stay"), b"new").unwrap();
+    std::fs::remove_file(root.join("gone")).unwrap();
+    std::fs::write(root.join("untracked"), b"new").unwrap();
+    run(&["commit", "-qam", "second"]);
+    let second = text(&["rev-parse", "HEAD"]);
+    assert_eq!(run(&["ls-files"]), b"stay\n");
+    run(&["checkout", "--", "stay"]);
+    assert_eq!(std::fs::read(root.join("stay")).unwrap(), b"new");
+    let tree = text(&["write-tree"]);
+    let oid = text(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &second,
+        "-p",
+        &first,
+        "-p",
+        &second,
+        "-p",
+    ]);
+    let object = text(&["cat-file", "-p", &oid]);
+    assert!(
+        object.starts_with(&format!(
+            "tree {tree}\nparent {second}\nparent {first}\nparent {second}\n\n"
+        )),
+        "{object}"
+    );
+    assert_eq!(text(&["rev-parse", "HEAD"]), second);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
