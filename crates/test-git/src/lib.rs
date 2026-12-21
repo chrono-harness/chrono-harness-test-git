@@ -757,10 +757,16 @@ fn rename_pair<'a>(args: &[&'a str], current: &'a str)
     else { Err("unsupported branch rename") }
 }
 
-fn renamed_head(current: &str, old: &str) -> (move_head: bool)
-    ensures move_head == (current@ == old@),
+fn affects_head(current: &str, target: &str) -> (move_head: bool)
+    ensures move_head == (current@ == target@),
 {
-    current == old
+    current == target
+}
+
+fn finish_revision(output: Vec<u8>, needs_path: bool) -> (result: Result<Vec<u8>, &'static str>)
+    ensures result == if needs_path { Err("missing fixture Git path") } else { Ok(output) },
+{
+    if needs_path { Err("missing fixture Git path") } else { Ok(output) }
 }
 
 fn branch_write<'a>(branch: &'a str) -> (target: Option<&'a str>)
@@ -3694,7 +3700,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 1810f45f1e4e75b9883c56cccfdf9db14172518e280362810a232c6f208e5a48 Render revision_query results using paths, repository metadata and stored object bytes.
+    // verus-boundary 04778c56964c43988fa96ddb94e04ea34126e249015317c3534ab7f380d975ad Render revision_query selections with native path, object and reference observations and pass the collected bytes to finish_revision.
     fn rev_parse(
         root: &Path,
         repo: &mut Repository,
@@ -3769,11 +3775,7 @@ mod runtime {
             };
             out.extend_from_slice(format!("{text}\n").as_bytes());
         }
-        if git_path {
-            return Err("missing fixture Git path".into());
-        }
-
-        Ok(out)
+        Ok(super::finish_revision(out, git_path)?)
     }
 
     // verus-boundary ad2f5a31bfeb2d41718afe089852cf85845c17e3b6776b6d2f963bf157139ce7 Read and render tree_source results after tree_query with literal_path filtering.
@@ -4249,7 +4251,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 6979305bf76ea634c08e1d477124836d012e577b94b535b825864cb0a070910b Persist branch_action and rename_pair, moving the current branch only when renamed_head selects it.
+    // verus-boundary 7cf5e533c81b90df0c3207c02ee52eeac4bf87c8b64197adec4526d444601120 Persist branch_action and rename_pair, moving the current branch only when affects_head selects it.
     fn branch(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         use super::BranchAction;
         let args = super::filtered_args(&a[1..], super::Skip::Options);
@@ -4279,7 +4281,7 @@ mod runtime {
                 let oid = repo.refs.remove(&old).ok_or("missing branch")?;
                 let _ = fs::remove_file(common(root).join(&old));
                 repo.refs.insert(new.clone(), oid);
-                if super::renamed_head(&repo.branch, &old) {
+                if super::affects_head(&repo.branch, &old) {
                     repo.branch = new;
                 }
             }
@@ -4396,7 +4398,7 @@ mod runtime {
         )?)
     }
 
-    // verus-boundary 637496e8f77b36839ddf95b919e17bfd0964ffaee63dbeac718fbe978950417d Read and persist object and ref tables for transfer_pair, track_fetch, push_flags, lease_pair, lease_allows, push_effect and ancestry decisions.
+    // verus-boundary 4363d899641156d74aae9a2dd8c30ffe8703b0ccc95aef311ce8f14d6f00cc15 Read remote objects and persist transfer_pair, track_fetch, push_flags, lease_allows, push_effect, ancestry and affects_head decisions.
     fn transfer(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let args = super::filtered_args(&a[1..], super::Skip::Options);
         let name = super::transfer_remote(&args)?;
@@ -4537,7 +4539,7 @@ mod runtime {
                         ),
                         oid.clone(),
                     );
-                    if other.branch == to {
+                    if super::affects_head(&other.branch, &to) {
                         other.head = oid;
                     }
                 }

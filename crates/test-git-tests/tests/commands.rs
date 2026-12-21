@@ -1304,6 +1304,13 @@ fn transfer_targets_keep_ref_updates_conditional_on_lease_and_ancestry() {
     remote(&["init", "--initial-branch=dev"]).unwrap();
     remote(&["commit", "-m", "first"]).unwrap();
     let base = String::from_utf8(remote(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    assert_eq!(
+        remote(&["rev-parse", "HEAD", "--git-path"]),
+        Err("missing fixture Git path".into())
+    );
+    let shallow = remote(&["rev-parse", "--git-path", "shallow", "HEAD"]).unwrap();
+    assert!(shallow.ends_with(format!("/shallow\n{base}").as_bytes()));
+    assert!(remote(&["rev-parse", "--git-path", "HEAD"]).is_err());
     here(&["init"]).unwrap();
     here(&["remote", "add", "origin", origin.path().to_str().unwrap()]).unwrap();
     assert_eq!(here(&["fetch"]), Err("missing remote".into()));
@@ -1344,7 +1351,9 @@ fn transfer_targets_keep_ref_updates_conditional_on_lease_and_ancestry() {
     assert_eq!(remote(&["rev-parse", "HEAD"]).unwrap(), base.as_bytes());
     here(&["push", "origin", "copy:refs/heads/saved"]).unwrap();
     assert_eq!(remote(&["rev-parse", "saved"]).unwrap(), next.as_bytes());
+    assert_eq!(remote(&["rev-parse", "HEAD"]).unwrap(), base.as_bytes());
     here(&["push", "origin", ":saved"]).unwrap();
+    assert_eq!(remote(&["rev-parse", "HEAD"]).unwrap(), base.as_bytes());
     assert!(remote(&["show-ref", "--hash", "refs/heads/saved"]).is_err());
 }
 
