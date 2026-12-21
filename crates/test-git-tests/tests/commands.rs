@@ -424,6 +424,69 @@ fn diff_selects_paths_and_rejects_writing_unresolved_patch_conflicts() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn configured_index_only_uses_metadata_when_unset() {
+    use std::path::{Path, PathBuf};
+    let root = Path::new("/work");
+    let selected = |p: &str| {
+        git::selected_index(
+            Some(PathBuf::from(p)),
+            |path| path.is_absolute(),
+            |path| root.join(path),
+            || panic!("unexpected metadata lookup"),
+        )
+    };
+    assert_eq!(selected("staging/index"), root.join("staging/index"));
+    assert_eq!(selected("/other/index"), Path::new("/other/index"));
+    assert_eq!(
+        git::selected_index(None, |_| panic!(), |_| panic!(), || root.join(".git/index")),
+        root.join(".git/index")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn metadata_paths_keep_local_index_and_shared_references_separate() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(dir.into(), &argv, &[]).unwrap()
+    };
+    run(&root, &["init"]);
+    fs::write(root.join("main"), b"shared object").unwrap();
+    run(&root, &["add", "main"]);
+    run(&root, &["commit", "-m", "base"]);
+    let shared = root.join(".git");
+    let head = run(&root, &["rev-parse", "HEAD"]);
+    let dirs = ["rev-parse", "--git-dir", "--git-common-dir"];
+    let direct = format!("{}\n{}\n", shared.display(), shared.display());
+    assert_eq!(run(&root, &dirs), direct.as_bytes());
+    assert_eq!(run(&shared, &dirs), direct.as_bytes());
+    let local = root.join("local");
+    fs::create_dir(&local).unwrap();
+    fs::copy(shared.join("HEAD"), local.join("HEAD")).unwrap();
+    fs::rename(&shared, root.join("store")).unwrap();
+    let store = root.join("store");
+    let expected = format!("{}\n{}\n", local.display(), store.display());
+    for (gitdir, common) in [
+        ("local", "../store"),
+        (local.to_str().unwrap(), store.to_str().unwrap()),
+    ] {
+        fs::write(&shared, format!("gitdir: {gitdir}\n")).unwrap();
+        fs::write(local.join("commondir"), format!("{common}\n")).unwrap();
+        assert_eq!(run(&root, &dirs), expected.as_bytes());
+        assert_eq!(run(&root, &["rev-parse", "HEAD"]), head);
+        assert!(run(&root, &["ls-files"]).is_empty());
+    }
+    fs::write(root.join("private"), b"worktree").unwrap();
+    run(&root, &["add", "private"]);
+    assert_eq!(run(&root, &["ls-files"]), b"private\n");
+    assert_eq!(run(&store, &["ls-files"]), b"main\n");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn index_and_reference_reads_distinguish_absence_from_failure() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
@@ -462,6 +525,9 @@ fn index_and_reference_reads_distinguish_absence_from_failure() {
     assert_eq!(run(&["show-ref", "refs/heads/work"]), Err(io_error));
     std::fs::remove_dir(&branch).unwrap();
     std::fs::write(&branch, &head).unwrap();
+    assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), head.as_bytes());
+    run(&["branch", "target"]).unwrap();
+    std::fs::write(&branch, "ref: refs/heads/target\n").unwrap();
     assert_eq!(run(&["rev-parse", "HEAD"]).unwrap(), head.as_bytes());
     std::fs::write(git.join("HEAD"), &head).unwrap();
     assert_eq!(run(&["branch", "--show-current"]).unwrap(), b"\n");
