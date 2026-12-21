@@ -771,6 +771,53 @@ pub fn list_path(explicit: bool, matched: bool, excluded: bool) -> (include: boo
     if explicit && !matched { false } else { !excluded }
 }
 
+fn attribute_line(fields: &[&str], path: &str, attribute: &str) -> (matches: bool)
+    ensures matches == (fields.len() > 0 && fields@[0]@ == path@ &&
+        exists|k:int| 1 <= k < fields.len() && #[trigger] fields@[k]@ == attribute@),
+{
+    if fields.len() == 0 || fields[0] != path { return false; }
+    let mut i = 1usize;
+    while i < fields.len()
+        invariant 1 <= i <= fields.len(), fields@[0]@ == path@,
+            forall|k:int| 1 <= k < i ==> #[trigger] fields@[k]@ != attribute@,
+        decreases fields.len() - i,
+    {
+        if fields[i] == attribute { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn stage_conversion(bytes: Vec<u8>, hidden: bool, text: bool) -> (out: Vec<u8>)
+    ensures ({
+        let source = if hidden { "canonical\n".spec_bytes() } else { bytes@ };
+        out@ == if text { normalized_prefix(source, source.len() as int) } else { source }
+    }),
+{
+    let mut source = bytes;
+    if hidden {
+        source.clear();
+        let fixed = "canonical\n".as_bytes();
+        let mut i = 0usize;
+        while i < fixed.len()
+            invariant i <= fixed.len(), source@ == fixed@.take(i as int),
+            decreases fixed.len() - i,
+        {
+            source.push(fixed[i]);
+            assert(source@ =~= fixed@.take(i+1));
+            i += 1;
+        }
+        assert(source@ =~= fixed@);
+    }
+    if text { normalize_text(&source) } else { source }
+}
+
+fn keep_index(selected: bool, exists: bool) -> (keep: bool)
+    ensures keep == (!selected || exists),
+{
+    !selected || exists
+}
+
 pub fn stage_scope(stdin: bool, dot: bool, update_all: bool) -> (scope: (bool, bool))
     ensures scope.0 == (!stdin && (dot || update_all)),
         scope.1 == (update_all || (dot && !stdin)),
@@ -1002,6 +1049,53 @@ pub fn accept_ignored(force: bool, ignored: bool, is_tracked: bool) -> (accept: 
     ensures accept == (force || !ignored || is_tracked),
 {
     force || !ignored || is_tracked
+}
+
+pub open spec fn auto_flag(s: &str) -> bool {
+    s@ == "-a"@ || s@ == "-am"@ || s@ == "-qam"@ || s@ == "-aqm"@ || s@ == "-qa"@
+}
+
+fn stage_tracked(args: &[&str]) -> (yes: bool)
+    ensures yes == (exists|k:int| 0 <= k < args.len() && auto_flag(#[trigger] args@[k])),
+{
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(), forall|k:int| 0 <= k < i ==> !auto_flag(#[trigger] args@[k]),
+        decreases args.len() - i,
+    {
+        let arg = args[i];
+        if arg == "-a" || arg == "-am" || arg == "-qam" || arg == "-aqm" || arg == "-qa" {
+            assert(auto_flag(args@[i as int]));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub open spec fn parent_names<'a>(args: Seq<&'a str>, i: int, acc: Seq<&'a str>) -> Seq<&'a str>
+    decreases args.len() - i,
+{
+    if i < 0 || i+1 >= args.len() { acc }
+    else {
+        parent_names(args, i+1, if args[i]@ == "-p"@ { acc.push(args[i+1]) } else { acc })
+    }
+}
+
+fn tree_parents<'a>(args: &[&'a str]) -> (names: Vec<&'a str>)
+    ensures names@ == parent_names(args@, 0, Seq::empty()),
+{
+    let mut names = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() && i + 1 < args.len()
+        invariant i <= args.len(),
+            parent_names(args@, 0, Seq::empty()) == parent_names(args@, i as int, names@),
+        decreases args.len() - i,
+    {
+        if args[i] == "-p" { names.push(args[i+1]); }
+        i += 1;
+    }
+    names
 }
 
 pub fn commit_parents<T>(amend: bool, previous: Option<Vec<T>>, head: Option<T>)
@@ -2958,7 +3052,7 @@ mod runtime {
         Ok(vec![])
     }
 
-    // verus-boundary 311fac9d58e1061cc594ace2491b5635dceb95e22c5709ef03f7100159c044ac Reconcile filesystem observations and stdin paths using stage_scope, stage_path and accept_ignored.
+    // verus-boundary 5dee551fe4e544330b64f3ad79f1885ae89351fbbff92bfb2a4105400548bc3f Read files and pathspecs for stage_scope, keep_index, stage_path, accept_ignored and stage_conversion, then write blobs.
     fn stage(
         root: &Path,
         repo: &mut Repository,
@@ -2966,10 +3060,9 @@ mod runtime {
         input: &[u8],
     ) -> Result<Vec<u8>, String> {
         let force = a.contains(&"-f") || a.contains(&"--force");
-        let mut paths: Vec<String> = a[1..]
-            .iter()
-            .filter(|p| !p.starts_with('-'))
-            .map(|p| (*p).to_owned())
+        let mut paths: Vec<String> = super::filtered_args(&a[1..], super::Skip::Options)
+            .into_iter()
+            .map(str::to_owned)
             .collect();
         let from_input = a.contains(&"--pathspec-from-file=-");
         if from_input {
@@ -2988,11 +3081,14 @@ mod runtime {
         walk(root, root, &mut files, false).map_err(|e| e.to_string())?;
         if update_missing {
             repo.index.retain(|p, _| {
-                !(all
+                let selected = all
                     || paths
                         .iter()
-                        .any(|v| p == v || p.starts_with(&format!("{v}/"))))
-                    || fs::symlink_metadata(root.join(p)).is_ok()
+                        .any(|v| p == v || p.starts_with(&format!("{v}/")));
+                super::keep_index(
+                    selected,
+                    selected && fs::symlink_metadata(root.join(p)).is_ok(),
+                )
             });
         }
         repo.unmerged.retain(|path| {
@@ -3026,12 +3122,11 @@ mod runtime {
             // the production checkout must still inspect physical raw bytes.
             if path == "payload" {
                 let attrs = fs::read_to_string(root.join(".gitattributes")).unwrap_or_default();
-                if attrs.contains("payload filter=hide") {
-                    bytes = b"canonical\n".to_vec();
-                }
-                if attrs.contains("payload text") {
-                    bytes = super::normalize_text(&bytes);
-                }
+                bytes = super::stage_conversion(
+                    bytes,
+                    attrs.contains("payload filter=hide"),
+                    attrs.contains("payload text"),
+                );
                 e.oid = hash("blob", &bytes, repo.width);
             }
             fs::write(common(root).join("objects").join(&e.oid), bytes)
@@ -3043,11 +3138,9 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 9c2e876f585a3786b77646513bbc2cd5fc6644a663be458913b03f96f85342c7 Read tracked files and persist commit_parents and branch_write results in the repository.
+    // verus-boundary d8f1e8007ced0ba09a06a28344350da6a1ff64b5e73dbcf15ee3f3058639ab8b Observe tracked files for stage_tracked and persist commit_parents and branch_write results.
     fn record_commit(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
-        if a.iter()
-            .any(|v| matches!(*v, "-a" | "-am" | "-qam" | "-aqm" | "-qa"))
-        {
+        if super::stage_tracked(a) {
             let paths: Vec<_> = repo.index.keys().cloned().collect();
             for path in paths {
                 if fs::symlink_metadata(root.join(&path)).is_ok() {
@@ -3082,17 +3175,16 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary fa416f6f3bf8da5c574b9894d5ae347c38473d711ca28b134cecd50046c73359 Resolve serialized parent and tree objects and write the commit bytes.
+    // verus-boundary 6d18d9d5cdd7c56713ebf95300af8ec8032407e2cbd964881c51df9ac8d9ba1f Resolve tree_parents in order and serialize the commit object.
     fn commit_tree(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let snapshot = repo
             .trees
             .get(*a.get(1).ok_or("missing tree")?)
             .cloned()
             .ok_or("missing fixture tree")?;
-        let parents = a
-            .windows(2)
-            .filter(|p| p[0] == "-p")
-            .map(|p| resolve(repo, p[1]))
+        let parents = super::tree_parents(a)
+            .into_iter()
+            .map(|p| resolve(repo, p))
             .collect();
         let oid = commit(root, repo, snapshot, parents)?;
         save(root, repo)?;
@@ -4602,14 +4694,14 @@ mod runtime {
     fn clean_filter_path(root: &Path, path: &str) -> bool {
         attribute(root, path, "filter=hide")
     }
-    // verus-boundary 4fe731c9954161a429dce0039c54cad5e63f288546af0d6bfb5c107619eaae78 Tokenize the host .gitattributes file to supply per-path attributes.
+    // verus-boundary 0f15cbad1fe85086d0c1880a7dc98debd77ac1f82b2cbdf837bfab8300d3f3f7 Read and tokenize native attribute lines for attribute_line.
     fn attribute(root: &Path, path: &str, attribute: &str) -> bool {
         fs::read_to_string(root.join(".gitattributes"))
             .unwrap_or_default()
             .lines()
             .any(|line| {
-                let mut fields = line.split_whitespace();
-                fields.next() == Some(path) && fields.any(|field| field == attribute)
+                let fields: Vec<_> = line.split_whitespace().collect();
+                super::attribute_line(&fields, path, attribute)
             })
     }
 }
