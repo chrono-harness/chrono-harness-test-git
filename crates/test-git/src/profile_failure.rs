@@ -124,6 +124,32 @@ pub fn nonterminal_action(mode: &str, registration: bool, args: Arguments) -> (a
     else { Unknown }
 }
 
+/// Publish the read before replacing the fixture's private executable.
+pub fn finish_drift<T,E,W,R>(read: Result<T,String>, emit: W, replace: R)
+    -> (out: Result<Option<(String,i32)>,E>)
+    where W: FnOnce(T) -> Result<(), E>, R: FnOnce() -> Result<(), E>,
+    requires read matches Ok(data) ==> emit.requires((data,)) && replace.requires(()),
+    ensures match read {
+        Err(message) => out == Ok(Some((message,93i32))),
+        Ok(data) => match out {
+            Ok(Some(_)) => false,
+            Ok(None) => (exists|v:()| #[trigger] emit.ensures((data,), Ok(v)))
+                && (exists|v:()| #[trigger] replace.ensures((), Ok(v))),
+            Err(e) => emit.ensures((data,), Err(e)) ||
+                ((exists|v:()| #[trigger] emit.ensures((data,), Ok(v))) && replace.ensures((), Err(e))),
+        },
+    },
+{
+    match read {
+        Err(message) => Ok(Some((message,93))),
+        Ok(data) => {
+            emit(data)?;
+            replace()?;
+            Ok(None)
+        }
+    }
+}
+
 pub struct Failure {
     pub code: i32,
     pub stdout: &'static str,

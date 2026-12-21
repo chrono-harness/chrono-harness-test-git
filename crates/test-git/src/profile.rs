@@ -77,7 +77,7 @@ fn failure(bytes: &[u8], code: i32) -> ! {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 673eea0697b5eea0605e1fdfdbf697cc81e6410a5e74c24abca91c6bd762cf26 Read raw environment and argv, append the trace and execute profile_bindings, environment_exit and response effects on the process streams and executable.
+// verus-boundary 4540bcd04f686dff4218dec721613aaceed228f07352203a679c68afa918ba6f Supply OS arguments and environment to profile_bindings and environment_exit, perform trace and response IO, and provide output and replacement to finish_drift.
 pub fn main() -> io::Result<()> {
     let mut arguments = env::args_os();
     let program = arguments.next().unwrap();
@@ -164,26 +164,28 @@ pub fn main() -> io::Result<()> {
                     .collect::<Vec<_>>(),
                 &[],
             );
-            if let Ok(bytes) = &output {
-                io::stdout().write_all(bytes)?;
-            }
-            if output.is_ok() {
-                // Replace this test's private copied image after Git exits.
-                // Reuse the transport fixture's permission-preserving rename
-                // method on platforms that forbid writing an executing image.
-                let executable = env::current_exe()?;
-                let mut bytes = std::fs::read(&executable)?;
-                bytes.extend_from_slice(b"\n# persistent drift\n");
-                let replacement = executable.with_extension("replacement");
-                std::fs::write(&replacement, bytes)?;
-                std::fs::set_permissions(
-                    &replacement,
-                    std::fs::metadata(&executable)?.permissions(),
-                )?;
-                std::fs::rename(replacement, executable)?;
-            }
-            if let Err(error) = output {
-                failure(error.as_bytes(), 93);
+            let rejected = crate::profile_failure::finish_drift(
+                output,
+                |bytes| io::stdout().write_all(&bytes),
+                || {
+                    // Replace this test's private copied image after Git exits.
+                    // Reuse the transport fixture's permission-preserving rename
+                    // method on platforms that forbid writing an executing image.
+                    let executable = env::current_exe()?;
+                    let mut bytes = std::fs::read(&executable)?;
+                    bytes.extend_from_slice(b"\n# persistent drift\n");
+                    let replacement = executable.with_extension("replacement");
+                    std::fs::write(&replacement, bytes)?;
+                    std::fs::set_permissions(
+                        &replacement,
+                        std::fs::metadata(&executable)?.permissions(),
+                    )?;
+                    std::fs::rename(replacement, executable)?;
+                    Ok(())
+                },
+            )?;
+            if let Some((error, code)) = rejected {
+                failure(error.as_bytes(), code);
             }
             return Ok(());
         }
