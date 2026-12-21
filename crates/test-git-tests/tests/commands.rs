@@ -1054,6 +1054,39 @@ fn checkout_paths_and_branch_creation_use_different_revision_defaults() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn staging_distinguishes_directory_operands_from_exact_stdin_names() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], bytes: &[u8]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, bytes).unwrap()
+    };
+    run(&["init"], b"");
+    std::fs::create_dir(root.path().join("dir")).unwrap();
+    for name in ["dir/a", "dir-other"] {
+        std::fs::write(root.path().join(name), b"entry").unwrap();
+    }
+    let list = || run(&["ls-files"], b"");
+    run(&["add", "--pathspec-from-file=-"], b"dir\0");
+    assert!(list().is_empty());
+    run(&["add", "dir"], b"");
+    assert_eq!(list(), b"dir/a\n");
+    let invalid = git::run(
+        root.path().into(),
+        &["add".into(), "--pathspec-from-file=-".into()],
+        b"dir-other\0\xff\0",
+    );
+    let original = String::from_utf8(vec![255]).unwrap_err().to_string();
+    assert_eq!(invalid, Err(original));
+    assert_eq!(list(), b"dir/a\n");
+    run(&["add", "--pathspec-from-file=-"], b"unknown\0dir-other\0");
+    assert_eq!(list(), b"dir-other\ndir/a\n");
+    std::fs::remove_file(root.path().join("dir/a")).unwrap();
+    run(&["add", "-A", "--pathspec-from-file=-"], b"dir\0");
+    assert_eq!(list(), b"dir-other\n");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn staging_and_diff_keep_payload_and_attribute_matching_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

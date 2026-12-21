@@ -1357,6 +1357,36 @@ pub fn stage_path(all: bool, exact: bool, from_stdin: bool, descendant: bool) ->
     all || exact || (!from_stdin && descendant)
 }
 
+spec fn stage_match(path: Seq<u8>, selector: Seq<u8>, exact_only: bool) -> bool {
+    path == selector || (!exact_only && selector.len() < path.len()
+        && path.take(selector.len() as int) == selector && path[selector.len() as int] == SLASH)
+}
+
+fn stage_operand(path: &[u8], selector: &[u8], exact_only: bool) -> (selected: bool)
+    ensures selected == stage_match(path@, selector@, exact_only),
+{
+    let below = !exact_only && selector.len() < path.len()
+        && path[selector.len()] == SLASH && literal_prefix(path, selector);
+    stage_path(false, same_bytes(path, selector), exact_only, below)
+}
+
+fn stage_selected(path: &[u8], args: &[&str], all: bool, exact_only: bool) -> (yes: bool)
+    ensures yes == (all || (exists|i:int| 0 <= i < args.len()
+        && stage_match(path@, #[trigger] args@[i].spec_bytes(), exact_only))),
+{
+    if all { return true; }
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(),
+            forall|j:int| 0 <= j < i ==> !stage_match(path@, #[trigger] args@[j].spec_bytes(), exact_only),
+        decreases args.len() - i,
+    {
+        if stage_operand(path, args[i].as_bytes(), exact_only) { return true; }
+        i += 1;
+    }
+    false
+}
+
 pub fn accept_ignored(force: bool, ignored: bool, is_tracked: bool) -> (accept: bool)
     ensures accept == (force || !ignored || is_tracked),
 {
@@ -3477,7 +3507,7 @@ mod runtime {
         Ok(vec![])
     }
 
-    // verus-boundary 5dee551fe4e544330b64f3ad79f1885ae89351fbbff92bfb2a4105400548bc3f Read files and pathspecs for stage_scope, keep_index, stage_path, accept_ignored and stage_conversion, then write blobs.
+    // verus-boundary ff6693dd06cb8c78ffff9345e6d549f0fc07cf36bf7b7ea3897e7be29e6e896e Decode pathspec bytes and supply file observations to stage_scope, stage_selected, keep_index, accept_ignored and stage_conversion before writing blobs.
     fn stage(
         root: &Path,
         repo: &mut Repository,
@@ -3485,54 +3515,36 @@ mod runtime {
         input: &[u8],
     ) -> Result<Vec<u8>, String> {
         let force = a.contains(&"-f") || a.contains(&"--force");
-        let mut paths: Vec<String> = super::filtered_args(&a[1..], super::Skip::Options)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
         let from_input = a.contains(&"--pathspec-from-file=-");
-        if from_input {
-            paths = input
+        let paths = if from_input {
+            input
                 .split(|b| *b == 0)
                 .filter(|p| !p.is_empty())
-                .map(|p| String::from_utf8(p.to_vec()).map_err(|e| e.to_string()))
-                .collect::<Result<_, _>>()?;
-        }
+                .map(|p| std::str::from_utf8(p).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            super::filtered_args(&a[1..], super::Skip::Options)
+        };
         let (all, update_missing) = super::stage_scope(
             from_input,
-            paths.iter().any(|p| p == "."),
+            paths.contains(&"."),
             a.contains(&"--all") || a.contains(&"-A"),
         );
         let mut files = Vec::new();
         walk(root, root, &mut files, false).map_err(|e| e.to_string())?;
         if update_missing {
             repo.index.retain(|p, _| {
-                let selected = all
-                    || paths
-                        .iter()
-                        .any(|v| p == v || p.starts_with(&format!("{v}/")));
+                let selected = super::stage_selected(p.as_bytes(), &paths, all, false);
                 super::keep_index(
                     selected,
                     selected && fs::symlink_metadata(root.join(p)).is_ok(),
                 )
             });
         }
-        repo.unmerged.retain(|path| {
-            !(all
-                || paths
-                    .iter()
-                    .any(|p| path == p || path.starts_with(&format!("{p}/"))))
-        });
+        repo.unmerged
+            .retain(|path| !super::stage_selected(path.as_bytes(), &paths, all, false));
         for path in files {
-            if !all
-                && !paths.iter().any(|p| {
-                    super::stage_path(
-                        all,
-                        path == *p,
-                        from_input,
-                        !from_input && path.starts_with(&format!("{p}/")),
-                    )
-                })
-            {
+            if !super::stage_selected(path.as_bytes(), &paths, all, from_input) {
                 continue;
             }
             if !super::accept_ignored(
