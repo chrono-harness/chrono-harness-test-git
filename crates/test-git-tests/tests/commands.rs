@@ -328,6 +328,22 @@ fn reference_queries_distinguish_exact_prefix_and_component_suffix() {
     );
     let url = root.path().to_str().unwrap();
     run(&["remote", "add", "origin", url]).unwrap();
+    let push_urls = |name: &str| run(&["remote", "get-url", "--push", "--all", name]);
+    assert_eq!(push_urls("absent"), Err("missing remote".into()));
+    assert_eq!(push_urls("origin").unwrap(), format!("{url}\n").as_bytes());
+    run(&["config", "remote.origin.pushurl", "mirror"]).unwrap();
+    assert_eq!(
+        push_urls("origin").unwrap(),
+        format!("{url}\nmirror\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["remote", "get-url", "origin"]).unwrap(),
+        format!("{url}\n").as_bytes()
+    );
+    assert_eq!(
+        run(&["ls-remote", &format!("file://{url}"), "work"]).unwrap(),
+        format!("{oid}\trefs/heads/work\n").as_bytes()
+    );
     assert_eq!(
         run(&["ls-remote", "origin", "bad", "work"]).unwrap(),
         format!("{oid}\trefs/heads/work\n").as_bytes()
@@ -606,6 +622,18 @@ fn linked_checkout_inventory_distinguishes_locked_missing_and_repaired_paths() {
     assert_eq!(list(), initial);
     assert!(moved.is_dir());
     assert!(!admin.exists());
+    run(&["worktree", "add", "-b", "topic", first]).unwrap();
+    let head = run(&["rev-parse", "HEAD"]).unwrap();
+    assert_eq!(run(&["rev-parse", "topic"]).unwrap(), head);
+    assert!(list().contains("branch refs/heads/topic\n"));
+    std::fs::remove_file(admin.join("HEAD")).unwrap();
+    assert_eq!(list(), initial);
+    std::fs::write(admin.join("HEAD"), &head).unwrap();
+    assert!(list().contains("detached\n\n"));
+    run(&["worktree", "remove", first]).unwrap();
+    assert!(!path.exists());
+    assert!(!admin.exists());
+    assert_eq!(list(), initial);
 }
 
 #[cfg(not(verus_keep_ghost))]
