@@ -1982,6 +1982,22 @@ pub fn diff_entry_changed(before: Option<(&str, &str)>, after: Option<(&str, &st
     }
 }
 
+fn status_observation<T, E>(read: Result<T, (E, bool, bool, bool)>)
+    -> (out: Result<Option<T>, E>)
+    ensures match read {
+        Ok(value) => out == Ok(Some(value)),
+        Err((error, missing, not_dir, is_dir)) => if missing || not_dir || is_dir {
+            out == Ok(None)
+        } else { out == Err(error) },
+    },
+{
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err((_, true, _, _)) | Err((_, _, true, _)) | Err((_, _, _, true)) => Ok(None),
+        Err((error, _, _, _)) => Err(error),
+    }
+}
+
 /// Porcelain reports independent HEAD-to-index and index-to-worktree changes.
 pub fn status_tracked(
     head: Option<(&str, &str)>,
@@ -2690,6 +2706,54 @@ pub fn untracked_directory(tracked_descendant: bool) -> (collapse: bool)
     ensures collapse == !tracked_descendant,
 {
     !tracked_descendant
+}
+
+spec fn tracked_prefix(prefix: Seq<u8>, indexed: &[&[u8]]) -> bool {
+    exists|k: int| 0 <= k < indexed.len() && prefix.len() <= (#[trigger] indexed[k]).len()
+        && indexed[k]@.take(prefix.len() as int) == prefix
+}
+
+fn has_descendant(prefix: &[u8], indexed: &[&[u8]]) -> (found: bool)
+    ensures found == tracked_prefix(prefix@, indexed),
+{
+    let mut i = 0;
+    while i < indexed.len()
+        invariant
+            i <= indexed.len(),
+            forall|k: int| 0 <= k < i ==> prefix.len() > (#[trigger] indexed[k]).len()
+                || indexed[k]@.take(prefix.len() as int) != prefix@,
+        decreases indexed.len() - i,
+    {
+        if literal_prefix(indexed[i], prefix) { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn directory_end(path: &[u8], indexed: &[&[u8]]) -> (end: usize)
+    ensures
+        end <= path.len(),
+        end < path.len() ==> end > 0 && path@[end - 1] == SLASH
+            && !tracked_prefix(path@.take(end as int), indexed),
+        forall|j: int| 0 <= j && j + 1 < end && path@[j] == SLASH ==>
+            tracked_prefix(path@.take(j + 1), indexed),
+{
+    use vstd::slice::slice_subrange;
+    let mut i = 0;
+    while i < path.len()
+        invariant
+            i <= path.len(),
+            forall|j: int| 0 <= j < i && path@[j] == SLASH ==>
+                tracked_prefix(path@.take(j + 1), indexed),
+        decreases path.len() - i,
+    {
+        if path[i] == SLASH {
+            let prefix = slice_subrange(path, 0, i + 1);
+            if untracked_directory(has_descendant(prefix, indexed)) { return i + 1; }
+        }
+        i += 1;
+    }
+    path.len()
 }
 
 pub open spec fn first_non_slash(line: Seq<u8>, i: int) -> int
@@ -3792,7 +3856,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary 57294a7ae48b31602ca02111f01c1a93463d7d0c31ea0c0794290a007bce89f9 Enumerate index and directory data, provide selector bytes to explicit_paths and excluded_path and render records according to listing_format.
+    // verus-boundary 8001b876678983aac5221a8c76d928bc765e96ede25452d5ec3e06e5b4d62342 Read the index and directory entries, pass their byte slices to directory_end, explicit_paths and excluded_path, then render listing_format records.
     fn ls_files(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         use super::{Listing, ListingFormat};
         let mut out = Vec::new();
@@ -3826,18 +3890,12 @@ mod runtime {
         }
         files.sort();
         if matches!(mode, Listing::Others(true)) {
+            let tracked: Vec<_> = repo.index.keys().map(String::as_bytes).collect();
             files = files
                 .into_iter()
                 .filter(|p| !repo.index.contains_key(p))
-                .map(|path| {
-                    for (at, _) in path.match_indices('/') {
-                        let prefix = &path[..=at];
-                        if super::untracked_directory(repo.index.keys().any(|tracked| {
-                            super::literal_prefix(tracked.as_bytes(), prefix.as_bytes())
-                        })) {
-                            return prefix.to_owned();
-                        }
-                    }
+                .map(|mut path| {
+                    path.truncate(super::directory_end(path.as_bytes(), &tracked));
                     path
                 })
                 .collect();
@@ -4049,7 +4107,7 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 831887e69622d04e25e13605554952c6c34885ef352a077555b7e9691066ad19 Read files and index entries for status_tracked and status_untracked and write porcelain records.
+    // verus-boundary 4182c60b1b547126f5405323e2b119c46234f4158dfcf6657bc8cda3e7acafbf Observe file bytes and OS error kinds for status_observation, pass entries to status_tracked and status_untracked and write porcelain records.
     fn status(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
@@ -4073,22 +4131,19 @@ mod runtime {
         let paths: std::collections::BTreeSet<_> =
             snapshot.keys().chain(repo.index.keys()).cloned().collect();
         for path in paths {
-            let actual = match entry(root, &path, repo.width) {
-                Ok((actual, _)) => Some(actual),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::NotADirectory
-                            | io::ErrorKind::IsADirectory
-                    ) =>
-                {
-                    None
-                }
-                Err(error) => {
-                    return Err(traversal_error(&root.join(&path), error).to_string());
-                }
-            };
+            let read = entry(root, &path, repo.width)
+                .map(|(actual, _)| actual)
+                .map_err(|error| {
+                    let kind = error.kind();
+                    (
+                        error,
+                        kind == io::ErrorKind::NotFound,
+                        kind == io::ErrorKind::NotADirectory,
+                        kind == io::ErrorKind::IsADirectory,
+                    )
+                });
+            let actual = super::status_observation(read)
+                .map_err(|error| traversal_error(&root.join(&path), error).to_string())?;
             if let Some(status) = super::status_tracked(
                 snapshot.get(&path).map(Entry::fields),
                 repo.index.get(&path).map(Entry::fields),

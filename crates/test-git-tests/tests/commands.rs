@@ -822,6 +822,56 @@ fn checkout_hook_mock_preserves_arguments_binary_streams_and_first_error() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn status_treats_missing_and_replaced_paths_as_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[]).unwrap()
+    };
+    run(&["init"]);
+    std::fs::create_dir(root.path().join("parent")).unwrap();
+    for path in ["gone", "parent/file", "replaced"] {
+        std::fs::write(root.path().join(path), b"before").unwrap();
+    }
+    run(&["add", "."]);
+    run(&["commit", "-m", "tracked"]);
+    for path in ["gone", "parent/file", "replaced"] {
+        std::fs::remove_file(root.path().join(path)).unwrap();
+    }
+    std::fs::remove_dir(root.path().join("parent")).unwrap();
+    std::fs::write(root.path().join("parent"), b"after").unwrap();
+    std::fs::create_dir(root.path().join("replaced")).unwrap();
+    assert_eq!(
+        run(&["status", "--porcelain", "-z"]),
+        b" D gone\0 D parent/file\0 D replaced\0?? parent\0"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn directory_listing_stops_at_the_first_wholly_untracked_component() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[]).unwrap()
+    };
+    run(&["init"]);
+    for path in [
+        "a/b/file", "a/b/new", "a/bb/x/y", "a/bb/x/z", "ab/b/c", "plain",
+    ] {
+        let full = root.path().join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, b"data").unwrap();
+    }
+    run(&["add", "a/b/file"]);
+    assert_eq!(
+        run(&["ls-files", "--others", "--directory", "-z"]),
+        b"a/b/new\0a/bb/\0ab/\0plain\0"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn index_listing_filters_before_directory_collapse_and_prioritizes_stage() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
