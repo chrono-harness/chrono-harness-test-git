@@ -220,6 +220,68 @@ fn global_and_clone_parsing_respect_option_values_and_the_first_command() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn history_queries_keep_only_independent_tips_and_honor_limit_precedence() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    let head = || String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    run(&["init"]).unwrap();
+    run(&["commit", "-m", "base"]).unwrap();
+    let base = head();
+    run(&["commit", "-m", "tip"]).unwrap();
+    let tip = head();
+    let a = base.trim_end();
+    let b = tip.trim_end();
+    assert_ne!(a, b);
+    assert_eq!(run(&["merge-base", "--is-ancestor", a, b]), Ok(vec![]));
+    assert_eq!(
+        run(&["merge-base", "--is-ancestor", b, a]),
+        Err("not a fixture ancestor".into())
+    );
+    assert_eq!(run(&["merge-base", "--is-ancestor", a, a]), Ok(vec![]));
+    assert_eq!(
+        run(&["merge-base", "--independent", b, a, b]).unwrap(),
+        tip.as_bytes()
+    );
+    assert_eq!(run(&["rev-list", "-n", "0", b]), Ok(vec![]));
+    assert_eq!(
+        run(&["rev-list", "-1", "-n", "bad", b]).unwrap(),
+        tip.as_bytes()
+    );
+    assert_eq!(run(&["rev-list", "--count", "-1", b]).unwrap(), b"2\n");
+    assert_eq!(
+        run(&["rev-list", "-n", "bad", b]),
+        Err("invalid fixture revision limit".into())
+    );
+    assert_eq!(
+        run(&["rev-list", &format!("{a}..{b}")]).unwrap(),
+        tip.as_bytes()
+    );
+    assert_eq!(head(), tip);
+
+    run(&["checkout", "-b", "other", a]).unwrap();
+    run(&["commit", "-m", "sibling"]).unwrap();
+    let sibling = head();
+    let c = sibling.trim_end();
+    assert_ne!(b, c);
+    let mut tips = [b, c];
+    tips.sort();
+    assert_eq!(
+        run(&["merge-base", "--independent", c, a, b, c]).unwrap(),
+        format!("{}\n{}\n", tips[0], tips[1]).as_bytes()
+    );
+    run(&["merge", b]).unwrap();
+    assert_eq!(run(&["rev-list", "--count", "HEAD"]).unwrap(), b"4\n");
+    assert_eq!(
+        run(&["rev-list", &format!("{a}..HEAD")]).unwrap(),
+        format!("{}{sibling}{tip}", head()).as_bytes()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

@@ -1446,6 +1446,79 @@ pub fn push_tip_to_check<T>(forced: bool, previous: Option<T>) -> (check: Option
     if forced { None } else { previous }
 }
 
+pub fn ancestor_result(found: bool) -> (result: Result<(), &'static str>)
+    ensures result == if found { Ok(()) } else { Err("not a fixture ancestor") },
+{
+    if found { Ok(()) } else { Err("not a fixture ancestor") }
+}
+
+/// A tip is independent when no other supplied tip contains it.
+pub fn independent_tip<F>(tip: &str, tips: &[String], ancestor: F) -> (keep: bool)
+    where F: Fn(&str, &str) -> bool,
+    requires forall|s: &str| #[trigger] ancestor.requires((tip, s)),
+    ensures if keep {
+        forall|k: int| 0 <= k < tips.len() ==> tip@ == (#[trigger] tips[k])@ ||
+            (exists|s: &str| s@ == tips[k]@ && #[trigger] ancestor.ensures((tip, s), false))
+    } else {
+        exists|k: int, s: &str| 0 <= k < tips.len() && s@ == (#[trigger] tips[k])@ &&
+            s@ != tip@ && #[trigger] ancestor.ensures((tip, s), true)
+    },
+{
+    let mut i = 0;
+    while i < tips.len()
+        invariant
+            i <= tips.len(),
+            forall|s: &str| #[trigger] ancestor.requires((tip, s)),
+            forall|k: int| 0 <= k < i ==> tip@ == (#[trigger] tips[k])@ ||
+                (exists|s: &str| s@ == tips[k]@ && #[trigger] ancestor.ensures((tip, s), false)),
+        decreases tips.len() - i,
+    {
+        let other = tips[i].as_str();
+        if other != tip && ancestor(tip, other) { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Excluded history never advances the visited set.
+pub fn select_revision(seen: &mut BTreeSet<String>, next: &String, excluded: bool)
+    -> (selected: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_set_inv(old(seen)),
+    ensures
+        selected == (!excluded && !old(seen).deep_view().contains(next@)),
+        final(seen).deep_view() == if excluded { old(seen).deep_view() } else { old(seen).deep_view().insert(next@) },
+        vstd::std_specs::btree::btree_set_inv(final(seen)),
+{
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+    }
+    !excluded && seen.insert(next.clone())
+}
+
+/// None selects the count. Only the list form consumes a numeric limit.
+pub fn revision_limit<F>(count: bool, one: bool, parse: F)
+    -> (out: Result<Option<usize>, &'static str>)
+    where F: FnOnce() -> Option<Option<usize>>,
+    requires !count && !one ==> parse.requires(()),
+    ensures if count { out == Ok(None) }
+        else if one { out == Ok(Some(1usize)) }
+        else { match out {
+            Ok(Some(n)) => parse.ensures((), Some(Some(n))) ||
+                (n == usize::MAX && parse.ensures((), None)),
+            Ok(None) => false,
+            Err(e) => e@ == "invalid fixture revision limit"@ && parse.ensures((), Some(None)),
+        } },
+{
+    if count { return Ok(None); }
+    if one { return Ok(Some(1)); }
+    match parse() {
+        None => Ok(Some(usize::MAX)),
+        Some(None) => Err("invalid fixture revision limit"),
+        Some(Some(n)) => Ok(Some(n)),
+    }
+}
+
 pub fn push_accepts_ancestry(ancestor: Option<bool>) -> (accepted: bool)
     ensures accepted == (ancestor != Some(false)),
 {
@@ -3464,7 +3537,7 @@ mod runtime {
         Ok(Vec::new())
     }
 
-    // verus-boundary 1fc539e7c953cc839c079842a0547148025364d89899ab67b68df09c728b71f6 Resolve fixture commits and render the ordered tips left by walk_history ancestry comparisons.
+    // verus-boundary 86444d2fe6ae67493c87bab4899bf1c30e9b5cb2c072766ed68768830669ba79 Resolve and validate ordered unique commits, supply walk_history ancestry to independent_tip and render survivors.
     fn independent(repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
@@ -3472,11 +3545,9 @@ mod runtime {
         for commit in &commits {
             tree(repo, commit)?;
         }
+        let commits: Vec<_> = commits.into_iter().collect();
         for commit in &commits {
-            if !commits
-                .iter()
-                .any(|other| other != commit && ancestor(repo, commit, other))
-            {
+            if super::independent_tip(commit, &commits, |base, head| ancestor(repo, base, head)) {
                 out.extend_from_slice(commit.as_bytes());
                 out.push(b'\n');
             }
@@ -3485,7 +3556,7 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary a2dd8806ae5d85358310b8879455b1e0aea6a6c08a4d8ccc2cbffd1396307398 Read shallow records, enumerate revision_parents in output order and format fixture history.
+    // verus-boundary 846518c082e71a2c11a77f100608daa1b7701063b3a45193957341eefb5319e2 Read shallow records, feed ancestry and parent order to select_revision and revision_parents, parse numbers and render revision_limit output.
     fn rev_list(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
 
@@ -3507,9 +3578,8 @@ mod runtime {
         let mut seen = std::collections::BTreeSet::new();
         let mut selected = Vec::new();
         while let Some(next) = pending.pop() {
-            if excluded.is_some_and(|base| ancestor(repo, &next, base))
-                || !seen.insert(next.clone())
-            {
+            let omit = excluded.is_some_and(|base| ancestor(repo, &next, base));
+            if !super::select_revision(&mut seen, &next, omit) {
                 continue;
             }
             selected.push(next.clone());
@@ -3519,17 +3589,13 @@ mod runtime {
                 pending.extend(parents.iter().rev().cloned());
             }
         }
-        if a.contains(&"--count") {
+        let Some(limit) = super::revision_limit(a.contains(&"--count"), a.contains(&"-1"), || {
+            a.windows(2)
+                .find(|pair| pair[0] == "-n")
+                .map(|pair| pair[1].parse::<usize>().ok())
+        })?
+        else {
             return Ok(format!("{}\n", selected.len()).into_bytes());
-        }
-        let limit = if a.contains(&"-1") {
-            1
-        } else if let Some(pair) = a.windows(2).find(|pair| pair[0] == "-n") {
-            pair[1]
-                .parse::<usize>()
-                .map_err(|_| "invalid fixture revision limit")?
-        } else {
-            usize::MAX
         };
         for oid in selected.into_iter().take(limit) {
             out.extend_from_slice(oid.as_bytes());
@@ -3823,7 +3889,7 @@ mod runtime {
         )
         .2
     }
-    // verus-boundary 56deade01f6cb3ac98732a140b5e836d10ae16835b542108b6d3012c97e9fb9a Persist native files, tags and refs for the remaining operation variants.
+    // verus-boundary ec1cf6ae7c97ebc6967fe63392cdd932ed7588443ce95bf63e216168c9f1edc2 Dispatch native files, tags and refs, forwarding the resolved ancestry observation to ancestor_result.
     fn extra(
         operation: super::Operation,
         root: &Path,
@@ -3851,11 +3917,7 @@ mod runtime {
             Operation::Remote => return remote_command(root, repo, a),
             Operation::LsRemote => return ls_remote(repo, a),
             Operation::Transfer => return transfer(root, repo, a),
-            Operation::IsAncestor => {
-                if !ancestor(repo, a[2], a[3]) {
-                    return Err("not a fixture ancestor".into());
-                }
-            }
+            Operation::IsAncestor => super::ancestor_result(ancestor(repo, a[2], a[3]))?,
             Operation::Independent => return independent(repo, a),
             Operation::RevList => return rev_list(root, repo, a),
             Operation::Merge => return merge(root, repo, a),
