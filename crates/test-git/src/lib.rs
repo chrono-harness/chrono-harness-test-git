@@ -1654,6 +1654,38 @@ pub fn materialization(mode: &str) -> (permissions: Option<u32>)
     if mode == "120000" { None } else if mode == "100755" { Some(0o755) } else { Some(0o644) }
 }
 
+#[verifier::prophetic]
+spec fn performed<E,F: FnOnce() -> Result<(),E>>(operation: F) -> bool {
+    exists|v:()| #[trigger] operation.ensures((), Ok(v))
+}
+
+fn install_entry<E, R, L, W, P>(mode: &str, present: bool, remove: R, link: L, write: W, chmod: P)
+    -> (out: Result<(), E>)
+    where R: FnOnce() -> Result<(), E>, L: FnOnce() -> Result<(), E>,
+        W: FnOnce() -> Result<(), E>, P: FnOnce(u32) -> Result<(), E>,
+    requires present ==> remove.requires(()),
+        mode@ == "120000"@ ==> link.requires(()),
+        mode@ != "120000"@ ==> write.requires(())
+            && chmod.requires((if mode@ == "100755"@ { 493u32 } else { 420u32 },)),
+    ensures (present && out.is_err() && remove.ensures((), out)) ||
+        ((!present || performed(remove)) && if mode@ == "120000"@ {
+            link.ensures((), out)
+        } else {
+            (out.is_err() && write.ensures((), out)) ||
+                (performed(write) &&
+                    chmod.ensures((if mode@ == "100755"@ { 493u32 } else { 420u32 },), out))
+        }),
+{
+    if present { remove()?; }
+    match materialization(mode) {
+        None => link(),
+        Some(bits) => {
+            write()?;
+            chmod(bits)
+        }
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
 struct Entry {
     mode: String,
@@ -2399,6 +2431,19 @@ pub fn commit_object_oid<'a>(original: &'a str, replacement: Option<&'a str>, ap
     }
 }
 
+fn ref_output<'a, T, S, D>(symbolic: Option<&'a str>, oid: &'a str, name: S, direct: D)
+    -> (out: T)
+    where S: FnOnce(&'a str) -> T, D: FnOnce(&'a str) -> T,
+    requires symbolic matches Some(s) ==> name.requires((s,)),
+        symbolic == None ==> direct.requires((oid,)),
+    ensures match symbolic {
+        Some(s) => name.ensures((s,), out),
+        None => direct.ensures((oid,), out),
+    },
+{
+    match symbolic { Some(s) => name(s), None => direct(oid) }
+}
+
 /// A donor with empty staged state retains the absence of its index.
 pub fn save_index(existing: bool, entries: usize) -> (write: bool)
     ensures write == (existing || entries > 0),
@@ -2966,7 +3011,7 @@ mod runtime {
             ObjectKind::Blob => Ok((query.into(), "blob")),
         }
     }
-    // verus-boundary 1e046fe7aec9bdbc55e810fdce716035e167bdccf432c4897c2a81a75d984bb8 Persist serde records, refs, HEAD, save_index and append_reflog effects on disk.
+    // verus-boundary a30bb3b57e4f0a337d949753d5c0d901629270cd8244ce4354ab91d439e08f0e Serialize repository data and supply filesystem observations and ref formats to save_index, append_reflog, branch_write and ref_output.
     fn save(root: &Path, repo: &Repository) -> Result<(), String> {
         let dir = metadata(root);
         let common = common(root);
@@ -3009,59 +3054,59 @@ mod runtime {
         .map_err(|e| e.to_string())?;
         fs::write(
             dir.join("HEAD"),
-            if repo.branch.is_empty() {
-                format!("{}\n", repo.head)
-            } else {
-                format!("ref: {}\n", repo.branch)
-            },
+            super::ref_output(
+                super::branch_write(&repo.branch),
+                &repo.head,
+                |name| format!("ref: {name}\n"),
+                |oid| format!("{oid}\n"),
+            ),
         )
         .map_err(|e| e.to_string())?;
         for (name, oid) in &repo.refs {
             let path = common.join(name);
             fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-            let value = repo
-                .symbolic
-                .get(name)
-                .map(|target| format!("ref: {target}\n"))
-                .unwrap_or_else(|| format!("{oid}\n"));
+            let value = super::ref_output(
+                repo.symbolic.get(name).map(String::as_str),
+                oid,
+                |target| format!("ref: {target}\n"),
+                |id| format!("{id}\n"),
+            );
             fs::write(path, value).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
-    // verus-boundary ae64d6ed9576bdcd3c93d6f899619f0591d57f15bc1915118d6997499580cd3e Create native symlinks and files using materialization permissions and object bytes.
+    // verus-boundary 1f928bf3b2b4ed7e9381173a0f2da72a0e1da647dc47ab478558c8e3338ebab7 Load object bytes and supply native file removal, link, write and permissions operations to install_entry.
     fn materialize(root: &Path, path: &str, e: &Entry) -> Result<(), String> {
         let physical = root.join(path);
         fs::create_dir_all(physical.parent().unwrap()).map_err(|e| e.to_string())?;
         let bytes =
             fs::read(common(root).join("objects").join(&e.oid)).map_err(|e| e.to_string())?;
-        if fs::symlink_metadata(&physical).is_ok() {
-            fs::remove_file(&physical).map_err(|e| e.to_string())?;
-        }
-        match super::materialization(&e.mode) {
-            None => std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), physical)
-                .map_err(|e| e.to_string())?,
-            Some(permissions) => {
-                fs::write(&physical, bytes).map_err(|e| e.to_string())?;
-                fs::set_permissions(physical, fs::Permissions::from_mode(permissions))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
+        super::install_entry(
+            &e.mode,
+            fs::symlink_metadata(&physical).is_ok(),
+            || fs::remove_file(&physical),
+            || std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), &physical),
+            || fs::write(&physical, &bytes),
+            |bits| fs::set_permissions(&physical, fs::Permissions::from_mode(bits)),
+        )
+        .map_err(|e| e.to_string())
     }
-    // verus-boundary 8bc498441aa4ce3792936e757ccf2e0a44666eb8678c04f96980af003b4d5f0f Synchronize the working directory and index with a deserialized tree.
+    // verus-boundary 2a71d5e2be31563ea46087bd1e4cb63779fd045154ca4e7b3524e1039bfb50f5 Supply tree iteration, best-effort old path removal and first-error materialization to retain_checkout and after_file_change before saving.
     fn checkout(root: &Path, repo: &mut Repository, revision: &str) -> Result<(), String> {
         let snapshot = tree(repo, revision)?.clone();
         for path in repo.index.keys() {
-            if !snapshot.contains_key(path) {
+            super::retain_checkout(snapshot.contains_key(path), || {
                 let _ = fs::remove_file(root.join(path));
-            }
+            });
         }
-        for (path, e) in &snapshot {
-            materialize(root, path, e)?;
-        }
-        repo.head = resolve(repo, revision);
-        repo.index = snapshot;
-        save(root, repo)
+        let written = snapshot
+            .iter()
+            .try_for_each(|(path, e)| materialize(root, path, e));
+        super::after_file_change(written, || {
+            repo.head = resolve(repo, revision);
+            repo.index = snapshot;
+            save(root, repo)
+        })
     }
     // verus-boundary 95c5267116e65b5752dcdcfeccf58be1176acc8f5a86ef4022757430bf22f186 Serialize tree and parent headers, store the object and update repository tables.
     fn commit(
