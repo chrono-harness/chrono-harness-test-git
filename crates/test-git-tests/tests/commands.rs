@@ -470,6 +470,80 @@ fn index_and_reference_reads_distinguish_absence_from_failure() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn linked_checkout_inventory_distinguishes_locked_missing_and_repaired_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("main");
+    std::fs::create_dir(&root).unwrap();
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.clone(), &argv, &[])
+    };
+    let list = || String::from_utf8(run(&["worktree", "list", "--porcelain"]).unwrap()).unwrap();
+    let path = base.join("linked");
+    let moved = base.join("moved");
+    let first = path.to_str().unwrap();
+    let second = moved.to_str().unwrap();
+    let admin = root.join(".git/worktrees/linked");
+    run(&["init", "--initial-branch=work"]).unwrap();
+    run(&["commit", "-m", "first"]).unwrap();
+    let initial = list();
+    run(&[
+        "worktree",
+        "add",
+        "--detach",
+        "--no-checkout",
+        "--lock",
+        "--reason",
+        "held",
+        first,
+        "HEAD",
+    ])
+    .unwrap();
+    assert!(list().contains("detached\nlocked held\n\n"));
+    assert!(!admin.join("index").exists());
+    assert_eq!(
+        run(&["worktree", "remove", first]),
+        Err("fixture worktree is locked".into())
+    );
+    assert!(path.join(".git").is_file());
+    assert_eq!(
+        run(&["worktree", "add", "--detach", first, "HEAD"]),
+        Err("fixture metadata already exists".into())
+    );
+    assert_eq!(
+        run(&["worktree", "move", first]),
+        Err("unsupported fixture move".into())
+    );
+    run(&["worktree", "unlock", first]).unwrap();
+    run(&["worktree", "move", first, second]).unwrap();
+    assert!(list().contains(&format!("worktree {second}\n")));
+    assert!(!list().contains(first));
+    std::fs::write(admin.join("gitdir"), b"old\n").unwrap();
+    run(&["worktree", "repair", second]).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(admin.join("gitdir")).unwrap(),
+        format!("{second}/.git\n")
+    );
+    run(&["worktree", "lock", second]).unwrap();
+    std::fs::remove_file(moved.join(".git")).unwrap();
+    assert!(list().contains("locked locked\n"));
+    assert!(!list().contains("prunable"));
+    std::fs::remove_file(admin.join("locked")).unwrap();
+    let stale = list();
+    assert!(stale.contains("prunable gitdir file points to non-existent location\n"));
+    assert_eq!(
+        run(&["worktree", "list", "--porcelain", "-z"]).unwrap(),
+        stale.replace('\n', "\0").as_bytes()
+    );
+    run(&["worktree", "prune"]).unwrap();
+    assert_eq!(list(), initial);
+    assert!(moved.is_dir());
+    assert!(!admin.exists());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn failed_commands_leave_the_persisted_ref_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
