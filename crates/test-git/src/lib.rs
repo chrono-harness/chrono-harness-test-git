@@ -1739,6 +1739,52 @@ pub fn worktree_add_effect<'a>(no_checkout: bool, lock: bool, reason: Option<&'a
     } else { None })
 }
 
+pub enum CheckoutNote<T> { Locked(T), Prunable, None }
+
+pub fn checkout_note<T, F: FnOnce() -> bool>(lock: Option<T>, missing_link: F, main: bool)
+    -> (note: CheckoutNote<T>)
+    requires lock.is_none() ==> missing_link.requires(()),
+    ensures match lock {
+        Some(reason) => note == CheckoutNote::Locked(reason),
+        None => (note == CheckoutNote::Prunable && !main && missing_link.ensures((), true)) ||
+            (note == CheckoutNote::None && (main || missing_link.ensures((), false))),
+    },
+{
+    match lock {
+        Some(reason) => CheckoutNote::Locked(reason),
+        None if missing_link() && !main => CheckoutNote::Prunable,
+        None => CheckoutNote::None,
+    }
+}
+
+pub fn checkout_location<T>(dir: T, exists: bool) -> (out: Result<T, &'static str>)
+    ensures out == if exists { Err("fixture metadata already exists") } else { Ok(dir) },
+{
+    if exists { Err("fixture metadata already exists") } else { Ok(dir) }
+}
+
+pub fn lock_reason<'a>(lock: bool, reason: Option<&'a str>) -> (out: Option<&'a str>)
+    ensures out == if lock { Some(match reason { Some(r) => r, None => "locked" }) } else { None },
+{
+    if lock { Some(match reason { Some(r) => r, None => "locked" }) } else { None }
+}
+
+pub fn move_paths<'a>(argv: &[&'a str]) -> (out: Result<(&'a str, &'a str), &'static str>)
+    ensures out == if argv.len() == 4 { Ok((argv[2], argv[3])) } else { Err("unsupported fixture move") },
+{
+    if argv.len() != 4 { return Err("unsupported fixture move"); }
+    Ok((argv[2], argv[3]))
+}
+
+pub fn retain_checkout<F: FnOnce()>(linked: bool, discard: F) -> (keep: bool)
+    requires !linked ==> discard.requires(()),
+    ensures keep == linked, !keep ==> discard.ensures((), ()),
+{
+    if linked { return true; }
+    discard();
+    false
+}
+
 pub fn worktree_removal(locked: bool) -> (result: Result<(), &'static str>)
     ensures match result {
         Ok(()) => !locked,
@@ -4137,7 +4183,7 @@ mod runtime {
         }
         Ok(Vec::new())
     }
-    // verus-boundary 43854386e763909b079a5d1389386e2a7021e88fc92afa54b777b7c8fa338bfa Apply parse_worktree, linked_branch, worktree_add_effect and worktree_removal results to administrative files.
+    // verus-boundary 1d12f1212ec8ed5c31af773165c672025281e6e4aa6afa9395ff2ae7605729a6 Read native checkout inventory for checkout_note and persist verified creation, lock, move_paths, removal and retain_checkout decisions.
     fn worktree(
         root: &Path,
         repo: &mut Repository,
@@ -4149,7 +4195,7 @@ mod runtime {
     ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         let common = common(root);
-        use super::WorktreeAction;
+        use super::{CheckoutNote, WorktreeAction};
         match action {
             WorktreeAction::List => {
                 let mut paths = vec![(repo.main_root.clone(), common.clone())];
@@ -4158,15 +4204,16 @@ mod runtime {
                         .iter()
                         .map(|(path, dir)| (path.clone(), PathBuf::from(dir))),
                 );
-                let zero = a.contains(&"-z");
+                let terminator = super::status_terminator(a.contains(&"-z"));
                 for (path, dir) in paths {
                     let path = Path::new(&path);
                     // Git's inventory reads administrative records, even when
                     // the checkout's gitfile or index is absent or damaged.
-                    let head = match fs::read_to_string(dir.join("HEAD")) {
-                        Ok(head) => head,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                        Err(error) => return Err(error.to_string()),
+                    let observed = fs::read_to_string(dir.join("HEAD"))
+                        .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e));
+                    let Some(head) = super::optional_record(observed).map_err(|e| e.to_string())?
+                    else {
+                        continue;
                     };
                     let branch = head.trim().strip_prefix("ref: ");
                     let oid = branch
@@ -4179,16 +4226,23 @@ mod runtime {
                             .map(|name| format!("branch {name}"))
                             .unwrap_or_else(|| "detached".into()),
                     ];
-                    if let Ok(reason) = fs::read_to_string(dir.join("locked")) {
-                        fields.push(format!("locked {}", reason.trim()));
-                    } else if !path.join(".git").exists() && path != Path::new(&repo.main_root) {
-                        fields.push("prunable gitdir file points to non-existent location".into());
+                    match super::checkout_note(
+                        fs::read_to_string(dir.join("locked")).ok(),
+                        || !path.join(".git").exists(),
+                        path == Path::new(&repo.main_root),
+                    ) {
+                        CheckoutNote::Locked(reason) => {
+                            fields.push(format!("locked {}", reason.trim()))
+                        }
+                        CheckoutNote::Prunable => fields
+                            .push("prunable gitdir file points to non-existent location".into()),
+                        CheckoutNote::None => {}
                     }
                     for field in fields {
                         out.extend_from_slice(field.as_bytes());
-                        out.push(if zero { 0 } else { b'\n' });
+                        out.push(terminator);
                     }
-                    out.push(if zero { 0 } else { b'\n' });
+                    out.push(terminator);
                 }
             }
             WorktreeAction::Add => {
@@ -4200,9 +4254,8 @@ mod runtime {
                 let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
                 let name = path.file_name().unwrap().to_str().unwrap();
                 let dir = common.join("worktrees").join(name);
-                if dir.exists() {
-                    return Err("fixture metadata already exists".into());
-                }
+                let exists = dir.exists();
+                let dir = super::checkout_location(dir, exists)?;
                 fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 fs::write(path.join(".git"), format!("gitdir: {}\n", dir.display()))
                     .map_err(|e| e.to_string())?;
@@ -4240,8 +4293,7 @@ mod runtime {
             WorktreeAction::Lock(lock) => {
                 let path = Path::new(operands.last().ok_or("missing worktree path")?);
                 let locked = metadata(path).join("locked");
-                if lock {
-                    let reason = reason.unwrap_or("locked");
+                if let Some(reason) = super::lock_reason(lock, reason) {
                     fs::write(locked, format!("{reason}\n")).map_err(|e| e.to_string())?;
                 } else {
                     fs::remove_file(locked).map_err(|e| e.to_string())?;
@@ -4258,12 +4310,9 @@ mod runtime {
             }
             WorktreeAction::Prune => {
                 repo.worktrees.retain(|path, dir| {
-                    if Path::new(path).join(".git").exists() {
-                        true
-                    } else {
+                    super::retain_checkout(Path::new(path).join(".git").exists(), || {
                         let _ = fs::remove_dir_all(dir);
-                        false
-                    }
+                    })
                 });
                 save(root, repo)?;
             }
@@ -4281,11 +4330,9 @@ mod runtime {
                 save(root, repo)?;
             }
             WorktreeAction::Move => {
-                if a.len() != 4 {
-                    return Err("unsupported fixture move".into());
-                }
-                let from = Path::new(a[2]);
-                let to = Path::new(a[3]);
+                let (source, destination) = super::move_paths(a)?;
+                let from = Path::new(source);
+                let to = Path::new(destination);
                 let dir = metadata(from);
                 fs::rename(from, to).map_err(|e| e.to_string())?;
                 fs::write(
@@ -4293,9 +4340,9 @@ mod runtime {
                     format!("{}\n", to.join(".git").display()),
                 )
                 .map_err(|e| e.to_string())?;
-                repo.worktrees.remove(a[2]);
+                repo.worktrees.remove(source);
                 repo.worktrees
-                    .insert(a[3].into(), dir.to_str().unwrap().into());
+                    .insert(destination.into(), dir.to_str().unwrap().into());
                 save(root, repo)?;
             }
             WorktreeAction::Unknown => return Err(format!("unhandled fixture worktree {a:?}")),
