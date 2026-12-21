@@ -589,6 +589,72 @@ pub fn emit_symref<T, F: FnOnce() -> Option<T>>(requested: bool, target: F) -> (
     if requested { target() } else { None }
 }
 
+pub enum Listing { Conflicts(bool), Tracked, Others(bool) }
+
+pub fn listing(unmerged: bool, conflicts: usize, others: bool, directory: bool) -> (mode: Listing)
+    ensures mode == if unmerged { Listing::Conflicts(conflicts > 0) }
+        else if others { Listing::Others(directory) } else { Listing::Tracked },
+{
+    if unmerged { Listing::Conflicts(conflicts != 0) }
+    else if others { Listing::Others(directory) }
+    else { Listing::Tracked }
+}
+
+pub enum ListingFormat { Stage, Flag, Plain }
+
+pub fn listing_format(stage: bool, flags: bool) -> (out: ListingFormat)
+    ensures out == if stage { ListingFormat::Stage }
+        else if flags { ListingFormat::Flag } else { ListingFormat::Plain },
+{
+    if stage { ListingFormat::Stage }
+    else if flags { ListingFormat::Flag }
+    else { ListingFormat::Plain }
+}
+
+pub fn explicit_paths(separator: bool, paths: &[&[u8]]) -> (explicit: bool)
+    ensures explicit == if !separator { paths.len() > 0 } else {
+        exists|k: int| 0 <= k < paths.len() && !((#[trigger] paths[k])@ =~= seq![46u8]) &&
+            !(paths[k].len() >= 2 && paths[k][0] == 58 && paths[k][1] == 40)
+    },
+{
+    if !separator { return !paths.is_empty(); }
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            i <= paths.len(),
+            forall|k:int| 0 <= k < i ==> (#[trigger] paths[k])@ == seq![46u8] ||
+                (paths[k].len() >= 2 && paths[k][0] == 58 && paths[k][1] == 40),
+        decreases paths.len() - i,
+    {
+        let s = paths[i];
+        if s.len() == 1 && s[0] == b'.' {
+            assert(s@ =~= seq![46u8]);
+        } else if s.len() < 2 || s[0] != b':' || s[1] != b'(' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn excluded_path(path: &[u8], prefixes: &[&[u8]]) -> (excluded: bool)
+    ensures excluded == (exists|k:int| 0 <= k < prefixes.len() &&
+        (#[trigger] prefixes[k]).len() <= path.len() && path@.take(prefixes[k].len() as int) == prefixes[k]@),
+{
+    let mut i = 0;
+    while i < prefixes.len()
+        invariant
+            i <= prefixes.len(),
+            forall|k:int| 0 <= k < i ==> (#[trigger] prefixes[k]).len() > path.len() ||
+                path@.take(prefixes[k].len() as int) != prefixes[k]@,
+        decreases prefixes.len() - i,
+    {
+        if literal_prefix(path, prefixes[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
 pub fn list_source(others: bool, is_tracked: bool, standard: bool, ignored: bool, show_ignored: bool)
     -> (include: bool)
     ensures include == (!others || (!is_tracked && (!standard || ignored == show_ignored))),
@@ -3072,37 +3138,40 @@ mod runtime {
         Ok(out)
     }
 
-    // verus-boundary efdc134eb894554138099d4d45ecaf8a78ddc84c1978279dd490f4c83dc54ab5 Enumerate directories and render index records using list_source, list_path and untracked_directory.
+    // verus-boundary 57294a7ae48b31602ca02111f01c1a93463d7d0c31ea0c0794290a007bce89f9 Enumerate index and directory data, provide selector bytes to explicit_paths and excluded_path and render records according to listing_format.
     fn ls_files(root: &Path, repo: &mut Repository, a: &[&str]) -> Result<Vec<u8>, String> {
+        use super::{Listing, ListingFormat};
         let mut out = Vec::new();
 
-        if a.contains(&"--unmerged") {
-            return Ok(if !repo.unmerged.is_empty() {
+        let mode = super::listing(
+            a.contains(&"--unmerged"),
+            repo.unmerged.len(),
+            a.contains(&"--others"),
+            a.contains(&"--directory"),
+        );
+        if let Listing::Conflicts(any) = mode {
+            return Ok(if any {
                 b"100644 fixture 1\tconflict\n".to_vec()
             } else {
                 vec![]
             });
         }
+        let selected = a.iter().position(|s| *s == "--").map(|i| &a[i + 1..]);
+        let prefixes: Vec<_> = selected
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.strip_prefix(":(top,exclude,literal)").map(str::as_bytes))
+            .collect();
         let mut files = Vec::new();
-        let other = a.contains(&"--others");
+        let other = matches!(mode, Listing::Others(_));
         if other {
             walk(root, root, &mut files, false).map_err(|e| e.to_string())?;
+            files.retain(|path| !super::excluded_path(path.as_bytes(), &prefixes));
         } else {
             files.extend(repo.index.keys().cloned());
         }
-        let selected = a.iter().position(|s| *s == "--").map(|i| &a[i + 1..]);
-        if other {
-            files.retain(|path| {
-                !selected.is_some_and(|paths| {
-                    paths.iter().any(|s| {
-                        s.strip_prefix(":(top,exclude,literal)")
-                            .is_some_and(|p| super::literal_prefix(path.as_bytes(), p.as_bytes()))
-                    })
-                })
-            });
-        }
         files.sort();
-        if other && a.contains(&"--directory") {
+        if matches!(mode, Listing::Others(true)) {
             files = files
                 .into_iter()
                 .filter(|p| !repo.index.contains_key(p))
@@ -3121,24 +3190,27 @@ mod runtime {
             files.sort();
             files.dedup();
         }
-        let operands: Vec<_> = a[1..]
-            .iter()
-            .filter(|p| !p.starts_with('-'))
-            .copied()
-            .collect();
-        let selectors = selected.unwrap_or(&operands);
-        let explicit = selected.map_or(!operands.is_empty(), |paths| {
-            paths.iter().any(|s| !s.starts_with(":(") && *s != ".")
-        });
+        let selectors: Vec<_> = match selected {
+            Some(paths) => paths.iter().map(|s| s.as_bytes()).collect(),
+            None => a[1..]
+                .iter()
+                .filter(|p| !p.starts_with('-'))
+                .map(|s| s.as_bytes())
+                .collect(),
+        };
+        let explicit = super::explicit_paths(selected.is_some(), &selectors);
+        let format = super::listing_format(a.contains(&"--stage"), a.contains(&"-v"));
+        let terminator = super::status_terminator(a.contains(&"-z"));
+        let standard = a.contains(&"--exclude-standard");
+        let show_ignored = a.contains(&"--ignored");
         for path in files {
             let tracked = repo.index.contains_key(&path);
-            let standard = a.contains(&"--exclude-standard");
             if !super::list_source(
                 other,
                 tracked,
                 standard,
                 other && !tracked && standard && ignored(root, &path),
-                a.contains(&"--ignored"),
+                show_ignored,
             ) {
                 continue;
             }
@@ -3147,30 +3219,29 @@ mod runtime {
                 explicit
                     && selectors
                         .iter()
-                        .any(|p| super::literal_path(path.as_bytes(), p.as_bytes())),
-                selected.is_some_and(|paths| {
-                    paths.iter().any(|s| {
-                        s.strip_prefix(":(top,exclude,literal)")
-                            .is_some_and(|p| super::literal_prefix(path.as_bytes(), p.as_bytes()))
-                    })
-                }),
+                        .any(|p| super::literal_path(path.as_bytes(), p)),
+                super::excluded_path(path.as_bytes(), &prefixes),
             ) {
                 continue;
             }
-            if a.contains(&"--stage") {
-                let e = &repo.index[&path];
-                out.extend_from_slice(format!("{} {} 0\t", e.mode, e.oid).as_bytes());
-            } else if a.contains(&"-v") {
-                out.extend_from_slice(
-                    format!(
-                        "{} ",
-                        repo.flags.get(&path).map(String::as_str).unwrap_or("H")
-                    )
-                    .as_bytes(),
-                );
+            match format {
+                ListingFormat::Stage => {
+                    let e = &repo.index[&path];
+                    out.extend_from_slice(format!("{} {} 0\t", e.mode, e.oid).as_bytes());
+                }
+                ListingFormat::Flag => {
+                    out.extend_from_slice(
+                        format!(
+                            "{} ",
+                            repo.flags.get(&path).map(String::as_str).unwrap_or("H")
+                        )
+                        .as_bytes(),
+                    );
+                }
+                ListingFormat::Plain => {}
             }
             out.extend_from_slice(path.as_bytes());
-            out.push(if a.contains(&"-z") { 0 } else { b'\n' });
+            out.push(terminator);
         }
 
         Ok(out)
