@@ -490,6 +490,53 @@ pub fn index_action(n: usize, flag: &str, arg: &str) -> (result: IndexAction)
 }
 
 /// A missing ref or index is an absent record. Other read failures survive.
+fn metadata_dir<T, F, D, R>(file: bool, gitfile: F, directory: D, nested: T, root: R) -> (out: T)
+    where F: FnOnce(T) -> T, D: FnOnce(&T) -> bool, R: FnOnce() -> T,
+    requires file ==> gitfile.requires((nested,)), !file ==> directory.requires((&nested,)) && root.requires(()),
+    ensures if file { gitfile.ensures((nested,), out) } else {
+        (directory.ensures((&nested,), true) && out == nested)
+            || (directory.ensures((&nested,), false) && root.ensures((), out))
+    },
+{
+    if file { gitfile(nested) } else if directory(&nested) { nested } else { root() }
+}
+
+fn rooted_path<T, J>(path: T, absolute: bool, join: J) -> (out: T)
+    where J: FnOnce(T) -> T,
+    requires !absolute ==> join.requires((path,)),
+    ensures if absolute { out == path } else { join.ensures((path,), out) },
+{
+    if absolute { path } else { join(path) }
+}
+
+fn common_dir<T, S, E, C>(dir: T, entry: Result<S, E>, canonical: C) -> (out: T)
+    where C: FnOnce(T, S) -> T,
+    requires entry matches Ok(s) ==> canonical.requires((dir, s)),
+    ensures match entry { Ok(s) => canonical.ensures((dir, s), out), Err(_) => out == dir },
+{
+    match entry { Ok(s) => canonical(dir, s), Err(_) => dir }
+}
+
+pub fn selected_index<T, A, J, D>(configured: Option<T>, absolute: A, join: J, default: D) -> (out: T)
+    where A: FnOnce(&T) -> bool, J: FnOnce(T) -> T, D: FnOnce() -> T,
+    requires
+        configured matches Some(p) ==> absolute.requires((&p,)) && join.requires((p,)),
+        configured == None ==> default.requires(()),
+    ensures match configured {
+        Some(p) => (absolute.ensures((&p,), true) && out == p)
+            || (absolute.ensures((&p,), false) && join.ensures((p,), out)),
+        None => default.ensures((), out),
+    },
+{
+    match configured {
+        Some(p) => {
+            let direct = absolute(&p);
+            rooted_path(p, direct, join)
+        }
+        None => default(),
+    }
+}
+
 pub fn optional_record<T, E>(read: Result<T, (bool, E)>) -> (out: Result<Option<T>, E>)
     ensures out == match read {
         Ok(t) => Ok(Some(t)),
@@ -538,6 +585,22 @@ pub fn load_records<T, E, R, D, N>(active: bool, read: R, decode: D, empty: N)
             }
             Ok(Some(empty()))
         }
+    }
+}
+
+enum RefRecord<'a> { Remove, Symbolic(&'a str), Direct(&'a str) }
+
+fn ref_record<'a>(line: Option<&'a str>) -> (out: RefRecord<'a>)
+    ensures out == match line {
+        None => RefRecord::Remove,
+        Some(s) if has_prefix(s, "ref: ") => RefRecord::Symbolic(s),
+        Some(s) => RefRecord::Direct(s),
+    },
+{
+    match line {
+        None => RefRecord::Remove,
+        Some(s) if literal_prefix(s.as_bytes(), "ref: ".as_bytes()) => RefRecord::Symbolic(s),
+        Some(s) => RefRecord::Direct(s),
     }
 }
 
@@ -2735,48 +2798,48 @@ mod runtime {
         }
         Ok(())
     }
-    // verus-boundary 224eae0bc486c4dd80762ff79853cd9b2f589bcc68cc686312104d10c09852c7 Resolve on-disk gitfiles and relative paths through the host filesystem.
+    // verus-boundary 98b82afa71ba33ff11b71170c7dfbc3266940f2ae6383d3c5cbd084fa8738a88 Supply OS file type, gitfile decoding and path joins to metadata_dir and rooted_path.
     fn metadata(root: &Path) -> PathBuf {
         let path = root.join(".git");
-        if path.is_file() {
-            let text = fs::read_to_string(path).unwrap();
-            let selected = PathBuf::from(
-                text.trim()
-                    .strip_prefix("gitdir: ")
-                    .expect("fixture gitdir"),
-            );
-            if selected.is_absolute() {
-                selected
-            } else {
-                root.join(selected)
-            }
-        } else if path.is_dir() {
-            path
-        } else {
-            root.to_path_buf()
-        }
+        super::metadata_dir(
+            path.is_file(),
+            |gitfile| {
+                let text = fs::read_to_string(gitfile).unwrap();
+                let selected = PathBuf::from(
+                    text.trim()
+                        .strip_prefix("gitdir: ")
+                        .expect("fixture gitdir"),
+                );
+                let absolute = selected.is_absolute();
+                super::rooted_path(selected, absolute, |p| root.join(p))
+            },
+            |p| p.is_dir(),
+            path,
+            || root.to_path_buf(),
+        )
     }
-    // verus-boundary 256f34cd527654daaa414eff7337428552f1f841c8d4078e01d828ef76510c70 Resolve the linked checkout commondir record through the host filesystem.
+    // verus-boundary 636b0f891c0c2d3908f5265f5ecdef6aaf49c9c3c0e6f3d856a9bb3b710128c5 Read commondir and canonicalize its path for common_dir relative to the metadata directory.
     fn common(root: &Path) -> PathBuf {
         let dir = metadata(root);
-        if let Ok(path) = fs::read_to_string(dir.join("commondir")) {
+        let entry = fs::read_to_string(dir.join("commondir"));
+        super::common_dir(dir, entry, |dir, path| {
             fs::canonicalize(dir.join(path.trim())).unwrap()
-        } else {
-            dir
-        }
+        })
     }
-    // verus-boundary 248b59ed95fe9b43c943e4692bbfce5e676f797904694b804e3b44e8576f3f36 Read GIT_INDEX_FILE as a native path with a repository fallback.
+    // verus-boundary d78b1fe3d44802802ae16a506eae0d867691e80de1acd23d20ff641c8e67f8c9 Pass GIT_INDEX_FILE, native path operations and the metadata fallback to selected_index.
     fn index_path(root: &Path) -> PathBuf {
-        std::env::var_os("GIT_INDEX_FILE")
-            .map(PathBuf::from)
-            .map(|p| if p.is_absolute() { p } else { root.join(p) })
-            .unwrap_or_else(|| metadata(root).join("index"))
+        super::selected_index(
+            std::env::var_os("GIT_INDEX_FILE").map(PathBuf::from),
+            |p| p.is_absolute(),
+            |p| root.join(p),
+            || metadata(root).join("index"),
+        )
     }
     // verus-boundary a08949f8b49b10d8ccfd4daa43d561001419d3e2d4f2740ca001abf36a1c0e91 Read the fixture and its index through load_index.
     fn load(root: &Path) -> Result<Repository, String> {
         load_index(root, true)
     }
-    // verus-boundary 5b7861966c83843816f4f519b2be185b2fda024de9e82dea762e8653622e2fee Supply filesystem errors, symbolic ref prefixes and serde decoders to optional_record, head_record and load_records.
+    // verus-boundary 6ea642153fb4a454ce3ed4639b4570b2b29c78baa037601a0c89febc4fcf8d04 Supply IO, symbolic target parsing, reference maps and serde decoding to optional_record, ref_record, head_record and load_records.
     fn load_index(root: &Path, with_index: bool) -> Result<Repository, String> {
         let dir = metadata(root);
         let mut repo: Repository = serde_json::from_slice(
@@ -2786,16 +2849,17 @@ mod runtime {
         for name in repo.refs.clone().keys() {
             let observed = fs::read_to_string(common(root).join(name))
                 .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e));
-            match super::optional_record(observed).map_err(|e| e.to_string())? {
-                Some(text) if text.starts_with("ref: ") => {
+            let record = super::optional_record(observed).map_err(|e| e.to_string())?;
+            match super::ref_record(record.as_deref()) {
+                super::RefRecord::Symbolic(text) => {
                     let target = text.trim().trim_start_matches("ref: ");
                     repo.symbolic.insert(name.clone(), target.into());
                     repo.refs.insert(name.clone(), resolve(&repo, target));
                 }
-                Some(text) => {
+                super::RefRecord::Direct(text) => {
                     repo.refs.insert(name.clone(), text.trim().into());
                 }
-                None => {
+                super::RefRecord::Remove => {
                     repo.refs.remove(name);
                 }
             }
