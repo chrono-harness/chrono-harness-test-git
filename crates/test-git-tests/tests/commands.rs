@@ -835,6 +835,70 @@ fn branch_edits_compare_before_writing_and_keep_detached_history_separate() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn failed_checkout_stops_before_later_files_and_repository_writes() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    let run = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        git::run(root.path().into(), &argv, &[])
+    };
+    run(&["init"]).unwrap();
+    for name in ["first", "middle", "third"] {
+        fs::write(path(name), b"initial").unwrap();
+    }
+    fs::set_permissions(path("first"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("first", path("target")).unwrap();
+    run(&["add", "first", "middle", "third", "target"]).unwrap();
+    run(&["commit", "-m", "initial"]).unwrap();
+    let initial = String::from_utf8(run(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+    for name in ["first", "middle", "third", "extra"] {
+        fs::write(path(name), b"updated").unwrap();
+    }
+    fs::remove_file(path("target")).unwrap();
+    fs::write(path("target"), b"updated").unwrap();
+    run(&["add", "first", "middle", "third", "extra", "target"]).unwrap();
+    run(&["commit", "-m", "updated"]).unwrap();
+    let saved = || {
+        [
+            ".git/HEAD",
+            ".git/index",
+            ".git/fixture.json",
+            ".git/fixture-reflog.json",
+        ]
+        .map(|name| fs::read(path(name)).unwrap())
+    };
+    let old = saved();
+    fs::remove_file(path("middle")).unwrap();
+    fs::create_dir(path("middle")).unwrap();
+    let expected = fs::remove_file(path("middle")).unwrap_err().to_string();
+    let switch = || run(&["checkout", "--detach", initial.trim()]);
+    assert_eq!(switch(), Err(expected));
+    assert!(!path("extra").exists());
+    assert_eq!(fs::read(path("first")).unwrap(), b"initial");
+    assert_eq!(fs::read(path("third")).unwrap(), b"updated");
+    assert_eq!(saved(), old);
+    fs::remove_dir(path("middle")).unwrap();
+    switch().unwrap();
+    assert_eq!(
+        fs::read_link(path("target")).unwrap(),
+        std::path::Path::new("first")
+    );
+    assert_eq!(
+        fs::metadata(path("first")).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(fs::read(path("third")).unwrap(), b"initial");
+    assert_eq!(fs::read(path(".git/HEAD")).unwrap(), initial.as_bytes());
+    assert_eq!(
+        run(&["ls-files"]).unwrap(),
+        b"first\nmiddle\ntarget\nthird\n"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn checkout_paths_and_branch_creation_use_different_revision_defaults() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
