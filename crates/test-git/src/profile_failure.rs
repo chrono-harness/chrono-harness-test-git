@@ -201,7 +201,7 @@ pub fn terminal_failure(mode: &str, registration: bool, tree: bool, version: boo
         Failure { code: 17, stdout: "a\0b", stderr_prefix: None,
             stderr: if registration { "selected-facts-failure" } else { "chosen-failure" }, drain_stdin: false }
     } else if mode == "version-exit" && version {
-        Failure { code: 19, stdout: "a\0b", stderr_prefix: None, stderr: "version-failed", drain_stdin: false }
+        Failure { code: 18, stdout: "a\0b", stderr_prefix: None, stderr: "version-failed", drain_stdin: false }
     } else if mode == "probe-failure" && probe {
         Failure { code: 73, stdout: "", stderr_prefix: Some(255), stderr: "original-probe\n", drain_stdin: true }
     } else if mode == "full-probe-failure" && probe {
