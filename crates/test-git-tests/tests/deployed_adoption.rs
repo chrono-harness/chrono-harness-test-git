@@ -44,9 +44,9 @@ pub fn deployed_installer() -> &'static str {
     )
 }
 pub fn matches_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "2dc6d2423bc3fe2703bae04ff7f68563331f77f72bd1f361d96190a2a7b2ea06"@),
+    ensures accepted == (digest@ == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d"@),
 {
-    *digest == "2dc6d2423bc3fe2703bae04ff7f68563331f77f72bd1f361d96190a2a7b2ea06".to_string()
+    *digest == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
@@ -62,6 +62,42 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 {
     *script == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string() && *workflow == "ca2771076956398c84cf552877c41a0ce4f634f36c197aad30ae988283b7bbc3".to_string()
 }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn setup_selects_both_fixture_commands_from_the_same_stable_release_source() {
+    use serde_yaml_ng::Value;
+    let answers: Value = serde_yaml_ng::from_str(include_str!(
+        "../../../.chrono-harness/template-answers.yml"
+    ))
+    .unwrap();
+    let (_, request) = deployed_installer().split_once('\0').unwrap();
+    let request: Value = serde_yaml_ng::from_str(request).unwrap();
+    assert_eq!(answers["tool_install_channels"], "stable");
+    assert!(answers["tool_versions"].as_mapping().unwrap().is_empty());
+    assert_eq!(request["selection"], "receipt");
+    assert_eq!(request["bind_registered"], false);
+    let tools = request["tools"].as_sequence().unwrap();
+    assert_eq!(tools.len(), 21);
+    assert!(tools.iter().all(|tool| tool["selector"] == "stable"));
+
+    let native: Value = serde_yaml_ng::from_str(include_str!(
+        "../../../.chrono-harness/ci/native-check.json"
+    ))
+    .unwrap();
+    for (variable, command) in [
+        ("CHRONO_TEST_GIT_BIN", "chrono-test-git"),
+        ("CHRONO_TEST_GIT_PROFILE_BIN", "chrono-test-git-profile"),
+    ] {
+        assert_eq!(native["consumers"]["exports"][variable], command);
+        let mut matches = tools.iter().filter(|tool| tool["command"] == command);
+        let tool = matches
+            .next()
+            .unwrap_or_else(|| panic!("missing {command}"));
+        assert!(matches.next().is_none(), "duplicate {command}");
+        assert_eq!(tool["repository"], "chrono-harness/chrono-harness-test-git");
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]

@@ -10,9 +10,13 @@
 
 开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
 
-[模板答案](template-answers.yml)选装 `cache`, `ci`, `diagnostics`, `distribution`, `harness`, `host-bootstrap`, `host-release`, `inputs`, `instructions`, `judge-ci`, `judge-cost`, `judge-filemap`, `judge-mixed`, `judge-projects`, `registration`, `judge-routes`, `judge-workflow`, `pr`, `test-git`, `worktree`, `verus`。
+首次检出运行 `mise trust` 和 `mise run harness-setup`。普通安装为每个已选 Chrono 命令解析最新公开正式版。[模板答案](template-answers.yml)中 `tool_install_channels` 为 `stable`，单项例外通过 `tool_versions` 指定，并同步[安装请求](installer/request.json)。校验成功后，mise 从 `.chrono-harness/state/tool-selection/versions.toml` 读取版本和平台摘要。
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+核对 `chrono-test-git` 与 `chrono-test-git-profile` 来自同一发行版。两个命令各有自己的资产和摘要。按[替身示例](../README.zh-CN.md)核实 profile 追踪。测试专用 PATH 中只有普通替身可以改名为 `git`，profile 须用原名运行。
+
+临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 可选择最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+
+CI 通过[固定 Action](ci/fixed-components/action.yml) 和[基础配方](../.config/mise/conf.d/chrono-harness.toml) 安装检查工具。Action 经独立依赖 PR 更新。保留 Rust 和 Verus 配对。[原生检查](ci/native-check.json)通过 `CHRONO_TEST_GIT_BIN` 和 `CHRONO_TEST_GIT_PROFILE_BIN` 运行本次构建的两个候选程序。
 
 开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。刷新失败时保留现有正文，恢复来源后重新运行安装。默认在 [rules.json](rules.json) 用 `all` 选中现有与新增规则，可用 `exclude` 排除个别规则，用 `only` 和 `include` 指定清单，或用 `off` 关闭继承。本仓说明写在生成块外。保持替身的 Git 输出、原始诊断和追踪字节与使用方兼容。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
 
