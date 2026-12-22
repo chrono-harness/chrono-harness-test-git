@@ -7,7 +7,13 @@
 
 Work and open PRs against `dev`. Stable releases come from `main`. Run `mise trust` on first checkout and `mise run harness-setup` at the start of a task. Reread [the project guide](../CLAUDE.md) after setup. If a rule refresh fails, keep the existing text, restore access to the source and run setup again.
 
-The [answers](template-answers.yml) select `cache`, `ci`, `diagnostics`, `distribution`, `harness`, `host-bootstrap`, `host-release`, `inputs`, `instructions`, `judge-ci`, `judge-cost`, `judge-filemap`, `judge-mixed`, `judge-projects`, `registration`, `judge-routes`, `judge-workflow`, `pr`, `test-git`, `worktree`, `verus`. This host defaults to `pinned`. The [recipe](../.config/mise/conf.d/chrono-harness.toml) lists versions and platform checksums. Set individual `tool_versions` to stable, preview or an exact tag. Run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` for a temporary preview selection. Substitute `stable` or a specific `v` tag as needed. Run normal setup to restore the saved selection. The policy applies to branches, tags and detached HEAD.
+Ordinary setup resolves each selected Chrono command to its latest public stable release. The [template answers](template-answers.yml) set `tool_install_channels` to `stable`. Keep the [installation request](installer/request.json) in sync with any per-command exceptions in `tool_versions`. After verification, mise reads versions and platform checksums from `.chrono-harness/state/tool-selection/versions.toml`.
+
+Check that `chrono-test-git` and `chrono-test-git-profile` come from the same release. Each command has its own asset and checksum. Follow the [fixture example](../README.md#run-a-first-test) to check the profile trace. Only the ordinary fixture can stand in for `git` on a private test PATH. Run the profile under its own name.
+
+Run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` for a temporary preview selection. Substitute `stable` or a specific `v` tag as needed. Run ordinary setup again to restore this repository's choices. The policy applies to branches, tags and detached HEAD.
+
+CI installs its check tools through [fixed Actions](ci/fixed-components/action.yml) and the [base recipe](../.config/mise/conf.d/chrono-harness.toml). Dependency PRs update the Actions separately. Rust and Verus remain paired. The [native checks](ci/native-check.json) run both candidate binaries via `CHRONO_TEST_GIT_BIN` and `CHRONO_TEST_GIT_PROFILE_BIN`.
 
 <a id="本仓验证"></a>
 ## Check a change
