@@ -8,5 +8,5 @@ publish = false
 serde_yaml_ng = "=0.10.0"
 chrono-test-git = { path = "../test-git" }
 tempfile = "3"
-vstd = "=0.0.0-2026-12-13-1030"
+vstd = "=0.0.0-2026-12-20-0236"
 sha2 = "0.11"
