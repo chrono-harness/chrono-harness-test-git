@@ -1,7 +1,7 @@
 <a id="chrono-harnesschrono-harness-test-git-工作说明"></a>
 # chrono-harness/chrono-harness-test-git guide
 
-[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Project index](https://github.com/chrono-harness/chrono-harness-main)
+[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json) · [Project index](https://github.com/chrono-harness/chrono-harness-main)
 
 <a id="本仓开发"></a>
 ## Development
@@ -66,6 +66,14 @@ Protect existing work in an authorized isolated workspace. In the dev workflow, 
 
 Keep the primary checkout on the default branch named by the registered remote’s HEAD. Develop in separate worktrees. The host triggers synchronization at task start and completion. It may also sync immediately after a confirmed push or merge to the default branch. Each time, verify the default branch and commit with the registered remote. Proceed only if the primary checkout is clean and idle and no other worktree holds the default branch. Switch back if needed and fast-forward to the verified commit. Read back the branch and commit and compare both with the remote. If there are local changes, unique commits at risk, diverged histories, contention or insufficient evidence, leave the checkout untouched and explain why. Never force a switch, reset, automatically stash or stage changes, or rewrite a task worktree during synchronization.
 
+## candidate.cross-repository
+
+Before working across repositories, verify the target repository and physical paths. Create a separate worktree from an existing trusted target. If none exists, clone only beside the checkout where the task started, keep the primary checkout and create a worktree. Put temporary outputs only in registered task-specific temporary directories. Never work elsewhere or bypass these limits with links or temporary copies.
+
+Give each task a fresh, exclusive worktree. Never share it. Record intent before creation. Use the target’s registered lifecycle entry and link the initiating repository and task to the physical path and original creation receipt. Verify enrollment, active-use protection and automatic cleanup coverage before use. Each initiating repository tracks, hands off and cleans up only the worktrees it created.
+
+Promptly commit any work you need to keep. The target repository may also reclaim its idle worktrees automatically under its own policy, even if the initiator never finishes. Committing does not reserve the directory. Recheck identity, use, preservation and retention before removal. If the target reclaimed it first, match the cleanup receipt to the original worktree and verify its removal from disk and Git. Never repeat removal or act on a replacement. If verification fails, preserve the work, stop the affected operation and explain why.
+
 ## reuse.search
 
 Audit before extending. Default to established, proven software engineering practices; apply KISS, YAGNI and DRY through existing owners, sufficient simplicity, current needs and reuse. Compare requirements, current SPEC, real consumers, existing capabilities and retained evidence; check ownership, explicitly registered dependency impact and validation, CI and storage costs. Search the repo, pinned direct dependencies and allowed external sources, including private definitions and valid failure findings; verify interfaces, assumptions and scope. Scope audits and tests to actual risks and explicit dependencies. Invisible is not absent; global consideration does not require a whole-repo audit or test run for every change.
@@ -118,6 +126,8 @@ Keep projects small and independent. Build production projects independently unl
 
 By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default.
 
+Give every production Rust function a checkable behavioral postcondition. Use strict Verus to prove the implementation callers execute. Limit trusted boundaries to necessary external operations. Explain each boundary, bind it to the current source digest and retain behavior tests. Prove decisions and control flow. Check the full inventory at adoption and on registration changes. For ordinary changes select by impact at both endpoints. Require merge checks to reject missing or vacuous contracts, unscheduled proofs, proof failures and missing original evidence. Generating a guide does not run these checks.
+
 ## method.host-tools
 
 Develop real gaps. Follow the current specification; historical versions, formats, interfaces and execution paths need no compatibility. Update active consumers and registrations together, and remove branches, adapters and tests kept only for historical compatibility. When existing capability is insufficient, bind development to a real consumer and acceptance; create no empty calls, duplicate platforms or speculative extension layers. A new dependency, native toolchain requirement, custom mechanism/framework, defense or validation path needs a current requirement/consumer and an explanation of why proven solutions or existing capability are insufficient. Do not add them to support another unneeded mechanism or speculative future need. Separate common product behavior from host policy. Hosts explicitly register replaceable scripts, plugins, judges and config under .chrono-harness/; do not hardcode host instances or edit global config.
@@ -132,7 +142,9 @@ Register judges first. Assign applicable machine-checkable default/project rules
 
 ## policy.evolution
 
-Revise rules autonomously. Try existing rules first. Explain why judges/policies change, their impact and check costs; finish applicable checks/migration. Broader impact needs broader checks; self-checks and reviews prove no absolute correctness.
+Before changing or bypassing a regression safeguard, obtain explicit user authorization for the specific change. This includes this authorization rule, acceptance criteria, required tests and counterexamples, what runs, how results are combined, and branch or organization protections. Judge the effect, including indirect changes. Admin access and requests to fix CI do not grant this authorization. If it is missing, leave the safeguard in place, explain the proposed change and its impact, and continue independent work. Honor authorization already given within its scope. Run checks and repair implementations that preserve or restore the existing requirements autonomously.
+
+Try existing rules first. Explain why a judge or policy needs to change, its impact and verification cost. Complete the applicable checks and migration. Broader changes need broader checks. Self-checks and reviews cannot guarantee correctness.
 
 ## policy.mixed-warning
 
@@ -178,7 +190,7 @@ Obtain the original GitHub object, sign with chrono-instructions event-format --
 
 GitHub user.id and author_association describe the original object's author and repository relationship. Others can edit the body. Independently check the acting credential for permission decisions. Several accounts or bots may serve one principal. Check the credential's current permissions on the target and local authorization for the action. A signature grants no permission. Deduplicate by (principal, event), process identical signed content once and keep conflicting observations unknown. Check reported results against original execution evidence. [v5 signing and verification](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/README.md#github-工作事件)
 
-At the start of each new session run `chrono-instructions machine` on the originating device. Show its public name to the user once in the first response. If the tool is missing or fails, report the error and keep the name unknown. Never substitute a hostname, IP address, domain or system ID. For local v6 events omit machine in event-format. Both commands first read one public alias such as build-a from ~/.chrono-harness/machine. Only when absent, they use the SHA-256 digest of the system hostname to choose four hyphenated words from a fixed list. Identical hostnames give the same name. Renaming the host changes it. Set distinct aliases to separate identical hostnames or keep names stable across renames. Preserve the original value on relay or redelivery. A child initiating an event on another machine uses its own machine value. Names match [a-z0-9][a-z0-9._-]{0,99}. Ordinary events are self-reported. Use the signed v5 flow above to verify identity.
+At the start of each new session, locate `chrono-instructions` on the originating device with `command -v chrono-instructions`. Run the trusted installed binary with `machine`. If the command is a mise shim, first locate the installation with `MISE_OFFLINE=1 mise --no-config where http:chrono-instructions`. If it returns an absolute directory `dir`, run `"$dir/chrono-instructions" machine`. Do not load or trust project configuration, install tools or access the network for this lookup. Show the public name once in the first response. If lookup or execution fails, report the error and keep the name unknown. Never substitute a hostname, IP address, domain or system ID. For local v6 events omit machine in event-format. Both commands first read one public alias such as build-a from ~/.chrono-harness/machine. Only when absent, they use the SHA-256 digest of the system hostname to choose four hyphenated words from a fixed list. Identical hostnames give the same name. Renaming the host changes it. Set distinct aliases to separate identical hostnames or keep names stable across renames. Preserve the original value on relay or redelivery. A child initiating an event on another machine uses its own machine value. Names match [a-z0-9][a-z0-9._-]{0,99}. Ordinary events are self-reported. Use the signed v5 flow above to verify identity.
 
 Describe the actual work or outcome in each new GitHub issue, PR, comment or review. Leave a blank line and append this three-line frame. GitHub renders the middle summary. Its raw API body retains the two HTML comments and their correlation IDs. A frame can stand alone. Start each line in column one, preserve field order and spacing, and use the same fresh event ID at both ends.
 
