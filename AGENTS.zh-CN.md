@@ -10,7 +10,7 @@
 
 ## 基础指令
 
-本仓在 [rules.json](.chrono-harness/rules.json) 中选择 `all`，采用[对应版本的全部中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)。 默认也会采用新增规则。可用 `exclude` 排除个别规则，或用 `only` 和 `include` 选择指定规则。设为 `off` 可关闭继承。刷新失败时，安装命令报告错误并保留原有规则块。本仓说明写在 [CLAUDE.md](CLAUDE.md) 的生成块外。
+本仓在 [rules.json](.chrono-harness/rules.json) 中选择 `all`，采用[对应版本的全部中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)。 默认也会采用新增规则。可用 `exclude` 排除个别规则，或用 `only` 和 `include` 选择指定规则。设为 `off` 可关闭继承。刷新失败时，安装命令报告错误并保留原有规则块。本仓说明写在 [CLAUDE.md](CLAUDE.md) 的生成块外。
 
 [中文来源与修改说明](docs/licenses/methodology-attribution.zh-CN.md) · [English attribution](docs/licenses/methodology-attribution.md) · [Apache 许可全文](docs/licenses/trureturing-Apache-2.0.txt)
 
