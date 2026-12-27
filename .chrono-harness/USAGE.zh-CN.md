@@ -1,6 +1,6 @@
 # chrono-harness-test-git 使用说明
 
-[English](USAGE.md) · [试用替身](../README.zh-CN.md) · [对应中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)
+[English](USAGE.md) · [试用替身](../README.zh-CN.md) · [对应中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/10b40e850e5d03cd2de01e202207dc07edcaee6a/rules.json)
 
 ## 准备工作区
 
