@@ -3,6 +3,16 @@
   "repository": "chrono-harness/chrono-harness-test-git",
   "requirements": [
     {
+      "id": "test-git/linked-native-scratch",
+      "title": "回收已交接工作树的原生检查暂存",
+      "behavior": "工作树服务通过主检出调度关联工作树的暂存维护。工作树服务核对交接和租约，原生生产者核对归属和到期条件。",
+      "acceptance": [
+        "只绑定主检出为 macOS arm64 或 Linux x86_64 选定的 Host Bootstrap。绑定和每次派发时核对平台摘要。选版或目标异常时拒绝执行。给原生暂存维护传递已取得租约的物理检出、继承的描述符及 86400 秒诊断期，保留输出和退出状态。"
+      ],
+      "requires": ["worktree/maintenance-round", "host-bootstrap/native-scratch"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-test-git/issues/216"]
+    },
+    {
       "id": "test-git/git-fixture",
       "title": "在隔离测试中模拟 Git 命令",
       "behavior": "Rust 测试可通过私有 PATH 运行 chrono-test-git，或对库的 run 入口传入参数和输入。替身负责维护工作树、索引、对象和引用。",

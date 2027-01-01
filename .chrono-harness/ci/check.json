@@ -34,7 +34,8 @@
     "units": {
       "commands": {
         "tests": [
-          "test:test-git-tests"
+          "test:test-git-tests",
+          "test:linked-scratch-tests"
         ],
         "report_path": ".chrono-harness/state/commands/check.json"
       }

@@ -5,5 +5,13 @@
   {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"proof","path":"crates/test-git/src/lib.rs","owner":"test-git"},
   {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"test","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
   {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"host","path":"crates/test-git-tests/tests/commands.rs","owner":"test-git-tests"},
-  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"rule","rule":"test.external-commands","repository":"chrono-harness/chrono-harness-instructions","sha256":"224a14a714e43472f1a026eb5044553710eb6edc415e1b46f2373c201ade2efe"}
+  {"requirement":"test-git/git-fixture","criterion":"eb844caa30cad77a64d81ae3532e27d74f25f1f1","kind":"rule","rule":"test.external-commands","repository":"chrono-harness/chrono-harness-instructions","sha256":"224a14a714e43472f1a026eb5044553710eb6edc415e1b46f2373c201ade2efe"},
+
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".chrono-harness/maintain-linked.sh","owner":"linked-scratch"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".chrono-harness/worktree.json","owner":"host"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".config/mise/conf.d/chrono-harness.toml","owner":"host"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"proof","path":"crates/test-git-tests/tests/deployed_adoption.rs","owner":"test-git-tests"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"test","path":"crates/test-git-tests/tests/deployed_adoption.rs","owner":"test-git-tests"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"test","path":".chrono-harness/ci/tests/maintain-linked.sh","owner":"linked-scratch-tests"},
+  {"requirement":"test-git/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"document","path":".chrono-harness/USAGE.md","owner":"host"}
 ]
