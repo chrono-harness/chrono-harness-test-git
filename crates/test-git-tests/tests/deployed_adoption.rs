@@ -1,4 +1,4 @@
-//! Bind this host's deployed installer and roadmap to the reviewed Copier rendering.
+//! Bind this host's installer, maintenance setup and roadmap to the reviewed Copier rendering.
 #![allow(unexpected_cfgs)]
 
 #[path = "../examples/release_observation.rs"]
@@ -35,6 +35,10 @@ verus! {
 fn deployed_release() -> &'static str { include_str!("../../../.github/workflows/release.yml") }
 
 pub fn deployed_ci_install() -> &'static str { include_str!("../../../.chrono-harness/ci/install.sh") }
+
+fn deployed_maintenance_setup() -> &'static str {
+    include_str!("../../../.chrono-harness/setup-maintenance.sh")
+}
 
 pub fn deployed_installer() -> &'static str {
     concat!(
@@ -326,6 +330,11 @@ mod roadmap_tests {
     #[test]
     fn deployed_adoption_matches_the_rendered_files() {
         assert!(matches_installer(&roadmap_digest(deployed_installer())));
+        assert_eq!(
+            roadmap_digest(deployed_maintenance_setup()),
+            "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d",
+            "setup-maintenance.sh differs from the selected template"
+        );
         let (script, workflow) = deployed_roadmap();
         let script_hash = roadmap_digest(script);
         let structure = roadmap_structure(workflow, deployed_roadmap_lock())
