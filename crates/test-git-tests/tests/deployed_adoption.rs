@@ -40,6 +40,25 @@ fn deployed_maintenance_setup() -> &'static str {
     include_str!("../../../.chrono-harness/setup-maintenance.sh")
 }
 
+/// The native deployment test decodes the worker registration and hashes
+/// the adapter exercised by the linked scratch command doubles.
+fn linked_scratch_binding(directory: &String, program: &String, no_args: bool,
+    digest: &String) -> (accepted: bool)
+    ensures accepted == (directory@ == "target/native-checks"@
+        && program@ == ".chrono-harness/maintain-linked.sh"@
+        && no_args
+        && digest@ == "a3d6dbf340f7bb1504d211e3f3fc17a429e4bcf643192a8f811ee9167faeb2ec"@),
+{
+    *directory == "target/native-checks".to_string()
+        && *program == ".chrono-harness/maintain-linked.sh".to_string()
+        && no_args
+        && *digest == "a3d6dbf340f7bb1504d211e3f3fc17a429e4bcf643192a8f811ee9167faeb2ec".to_string()
+}
+
+fn linked_scratch_adapter() -> &'static str {
+    include_str!("../../../.chrono-harness/maintain-linked.sh")
+}
+
 pub fn deployed_installer() -> &'static str {
     concat!(
         include_str!("../../../.chrono-harness/install-tools.sh"),
@@ -137,6 +156,31 @@ mod roadmap_tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    #[test]
+    fn worker_selects_the_exercised_linked_scratch_adapter() {
+        let config: Value =
+            serde_yaml_ng::from_str(include_str!("../../../.chrono-harness/worktree.json"))
+                .unwrap();
+        let op = &config["linked_scratch_maintenance"];
+        let directory = op["directory"].as_str().unwrap().to_owned();
+        let program = op["program"].as_str().unwrap().to_owned();
+        let no_args = op["args"].as_sequence().unwrap().is_empty();
+        let digest = roadmap_digest(linked_scratch_adapter());
+        let empty = String::new();
+        for (root, target, args_empty, hash, expected) in [
+            (&directory, &program, no_args, &digest, true),
+            (&program, &program, no_args, &digest, false),
+            (&directory, &directory, no_args, &digest, false),
+            (&directory, &program, false, &digest, false),
+            (&directory, &program, no_args, &empty, false),
+        ] {
+            assert_eq!(
+                linked_scratch_binding(root, target, args_empty, hash),
+                expected
+            );
+        }
     }
 
     fn commit_oid(sha: &str) -> bool {
